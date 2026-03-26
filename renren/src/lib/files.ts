@@ -14,6 +14,9 @@ export type FileEntry = {
 const dirCache = new LRUCache<string, FileEntry[]>({
   max: 100, // Store up to 100 directory listings
   ttl: 1000 * 60 * 60, // 1 hour
+  sizeCalculation: (entries) =>
+    entries.reduce((sum, e) => sum + e.name.length + e.path.length, 0),
+  maxSize: 500 * 1024 * 1024, // Max 500MB
 });
 
 const fileCache = new LRUCache<string, string>({
@@ -27,6 +30,8 @@ const fileCache = new LRUCache<string, string>({
 const isDirCache = new LRUCache<string, boolean>({
   max: 500, // Store up to 500 path checks
   ttl: 1000 * 60 * 60, // 1 hour
+  sizeCalculation: (_, key) => key.length,
+  maxSize: 10 * 1024 * 1024, // Max 10MB
 });
 
 export async function getSubtitleFiles(
