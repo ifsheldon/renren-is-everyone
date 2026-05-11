@@ -1,0 +1,14 @@
+.next
+node_modules
+coverage
+build
+dist
+.env*
+*.pem
+*.tsbuildinfo
+next-env.d.ts
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+.DS_Store

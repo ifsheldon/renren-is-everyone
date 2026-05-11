@@ -1,0 +1,15 @@
+services:
+  renren:
+    build:
+      context: ./renren
+    image: renren-is-everyone:local
+    container_name: renren-is-everyone
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NEXT_TELEMETRY_DISABLED: "1"
+      SUBTITLE_DIR: /subtitle-backup
+    ports:
+      - "3006:3006"
+    volumes:
+      - ./subtitle-backup:/subtitle-backup:ro
