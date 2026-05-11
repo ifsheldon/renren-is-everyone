@@ -2,6 +2,8 @@ import { FileExplorer } from "@/components/FileExplorer";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { getSubtitleFiles } from "@/lib/files";
 
+export const dynamic = "force-dynamic";
+
 export default async function Home() {
   const files = await getSubtitleFiles();
 

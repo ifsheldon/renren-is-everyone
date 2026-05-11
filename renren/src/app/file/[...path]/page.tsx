@@ -9,6 +9,8 @@ type Props = {
   params: Promise<{ path: string[] }>;
 };
 
+export const dynamic = "force-dynamic";
+
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { path } = await params;
   const decodedPath = path.map((p) => decodeURIComponent(p)).join("/");

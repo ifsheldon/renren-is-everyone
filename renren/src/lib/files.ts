@@ -2,7 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { LRUCache } from "lru-cache";
 
-const SUBTITLE_DIR = path.join(process.cwd(), "../subtitle-backup");
+const SUBTITLE_DIR =
+  process.env.SUBTITLE_DIR ??
+  path.join(/*turbopackIgnore: true*/ process.cwd(), "../subtitle-backup");
 
 export type FileEntry = {
   name: string;
