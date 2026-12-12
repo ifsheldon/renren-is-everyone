@@ -16,6 +16,8 @@ wheels/
 
 # Data directory
 /subtitle-backup/
+/subtitle-backup-copy/
+/subtitle-backup-organized/
 
 # Script outputs
 encodings.json
@@ -23,3 +25,6 @@ filename_fix_report.json
 
 # Rust
 /target
+
+# Local secrets
+.env
