@@ -5,7 +5,7 @@ import math
 
 # Configuration
 BASE_URL = "https://renren.alittlemagic.studio"
-SOURCE_DIR = "./subtitle-backup"
+SOURCE_DIR = "./subtitle-backup-organized"
 OUTPUT_DIR = "./renren/public"
 SITEMAP_DIR_NAME = "sitemaps"  # Subdirectory for split sitemaps in public/
 ITEMS_PER_SITEMAP = 40000  # Safe limit (max 50,000)
@@ -95,9 +95,12 @@ def main():
     num_sitemaps = math.ceil(len(urls) / ITEMS_PER_SITEMAP)
     sitemap_files = []
     
-    # Ensure output directories exist
+    # Ensure output directories exist and remove stale sitemap chunks
     sitemaps_path = os.path.join(OUTPUT_DIR, SITEMAP_DIR_NAME)
     os.makedirs(sitemaps_path, exist_ok=True)
+    for existing in os.listdir(sitemaps_path):
+        if existing.startswith("sitemap-") and existing.endswith(".xml"):
+            os.remove(os.path.join(sitemaps_path, existing))
     
     print(f"Generating {num_sitemaps} sitemaps in {sitemaps_path}...")
     

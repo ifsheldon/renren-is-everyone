@@ -8,8 +8,8 @@ services:
     environment:
       NODE_ENV: production
       NEXT_TELEMETRY_DISABLED: "1"
-      SUBTITLE_DIR: /subtitle-backup
+      SUBTITLE_DIR: /subtitle-backup-organized
     ports:
       - "3006:3006"
     volumes:
-      - ./subtitle-backup:/subtitle-backup:ro
+      - ./subtitle-backup-organized:/subtitle-backup-organized:ro

@@ -16,7 +16,7 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
-ENV SUBTITLE_DIR=/subtitle-backup
+ENV SUBTITLE_DIR=/subtitle-backup-organized
 
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production

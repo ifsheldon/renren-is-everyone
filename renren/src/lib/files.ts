@@ -4,7 +4,10 @@ import { LRUCache } from "lru-cache";
 
 const SUBTITLE_DIR =
   process.env.SUBTITLE_DIR ??
-  path.join(/*turbopackIgnore: true*/ process.cwd(), "../subtitle-backup");
+  path.join(
+    /*turbopackIgnore: true*/ process.cwd(),
+    "../subtitle-backup-organized",
+  );
 
 export type FileEntry = {
   name: string;
