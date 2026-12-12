@@ -1,4 +1,4 @@
-use chardetng::EncodingDetector;
+use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use clap::Parser;
 use encoding_rs::Encoding;
 use glob::glob;
@@ -187,9 +187,9 @@ fn detect_encoding(path: &Path) -> DetectionOutcome {
         }
     };
 
-    let mut detector = EncodingDetector::new();
+    let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
     detector.feed(&bytes, true);
-    let encoding = detector.guess(None, true);
+    let encoding = detector.guess(None, Utf8Detection::Allow);
 
     DetectionOutcome::Detected(EncodingEntry {
         path: path.to_string_lossy().into_owned(),
