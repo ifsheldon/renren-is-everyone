@@ -378,7 +378,7 @@ export function WorkDetailView({ work, tree, related, lang }: Props) {
                 id="related-works-heading"
                 className="font-display text-2xl text-[var(--gallery-text-primary)]"
               >
-                {lang === "zh" ? "温暖漫游 · 同类作品" : "Keep Exploring"}
+                {lang === "zh" ? "同类作品" : "Related Works"}
               </h2>
               <Link
                 href={galleryHome}
