@@ -177,17 +177,15 @@ export function SubtitleReaderView({
           </div>
         </header>
 
-        {/* Warm script paper reading area */}
         <section
           aria-label={lang === "zh" ? "字幕文本内容" : "Subtitle content"}
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard readers need focus here to scroll the subtitle without moving the whole page.
+          tabIndex={0}
+          className="h-[72vh] min-h-[460px] w-full resize-y overflow-auto rounded-2xl border border-[var(--gallery-border)] bg-[var(--gallery-bg-card)] p-5 text-[var(--gallery-text-primary)] focus:border-[var(--gallery-accent-warm)] focus:outline-none sm:p-6"
         >
-          <textarea
-            readOnly
-            value={content}
-            aria-label={fileName}
-            className="h-[72vh] min-h-[460px] w-full resize-y rounded-2xl border border-[var(--gallery-border)] bg-[var(--gallery-bg-card)] p-5 font-mono text-[13px] leading-relaxed text-[var(--gallery-text-primary)] focus:border-[var(--gallery-accent-warm)] focus:outline-none sm:p-6"
-            spellCheck={false}
-          />
+          <pre className="select-text whitespace-pre-wrap wrap-anywhere font-mono text-[13px] leading-relaxed">
+            {content}
+          </pre>
         </section>
       </main>
     </div>

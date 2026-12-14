@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { ArchiveEntryPage } from "@/components/ArchiveEntryPage";
+import { archiveMetadata } from "@/lib/archive-seo";
 
 type Props = {
   params: Promise<{ path: string[] }>;
@@ -8,12 +9,7 @@ type Props = {
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
-  const { path } = await params;
-  const decodedPath = path.join("/");
-  return {
-    title: `${decodedPath} — RenRen is Everyone`,
-    description: `Browse or read ${decodedPath}`,
-  };
+  return archiveMetadata((await params).path, "en");
 }
 
 export default async function FilePage({ params }: Props) {

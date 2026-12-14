@@ -62,6 +62,14 @@ Set that origin before building a deployment for a different domain.
 The search forms at `/search` and `/zh/search` can be indexed.
 URLs containing `q`, `mode`, `category` or `lang` send `noindex, follow` and omit the query from preview metadata.
 
+## Subtitle readers
+
+Directory and reader pages include a breadcrumb trail in JSON-LD.
+Text subtitles render as selectable, keyboard-scrollable text in the initial HTML.
+The reader matches both the file ID and the exact archive path to show the title, year, episode, language and format when available.
+If the index is missing or the path does not match, the reader uses the filename and still serves the original file.
+Binary tracks redirect to the download endpoint.
+
 ## HTTP search
 
 ```bash
