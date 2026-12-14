@@ -36,12 +36,15 @@ class DialogueIndexTest(unittest.TestCase):
         lang: str = "zh-en",
         *,
         category: str = "tv",
+        folder: Path | None = None,
     ) -> Subtitle:
-        path = (
-            Path("tv/T") / slug / "specials"
-            if category == "tv"
-            else Path(category) / slug
-        ) / filename
+        if folder is None:
+            folder = (
+                Path("tv/T") / slug / "specials"
+                if category == "tv"
+                else Path(category) / slug
+            )
+        path = folder / filename
         target = self.root / path
         target.parent.mkdir(exist_ok=True, parents=True)
         target.write_bytes(content.encode())
@@ -224,7 +227,62 @@ class DialogueIndexTest(unittest.TestCase):
             route, decision, summary = map(json.loads, stream.getvalue().splitlines())
             self.assertEqual(route["route_slug"], "show")
             self.assertEqual(decision["new"], rows[0].id)
+            self.assertEqual(decision["reason"], "majority episode duration")
             self.assertEqual(summary["works"], 1)
+
+    def test_multiple_long_broadcasts_do_not_outvote_episode_duration(self):
+        normal = "1\n00:00:00,000 --> 00:00:02,000\nHello\n\n2\n00:21:00,000 --> 00:21:01,000\nGoodbye"
+        combined = (
+            normal
+            + "\n\n3\n00:37:10,000 --> 00:37:12,000\nContinuation\n\n4\n00:58:10,000 --> 00:58:12,000\nLast"
+        )
+        episode = self.subtitle("show", "episode.srt", normal)
+        rows = [
+            episode,
+            self.subtitle("show", "translated.srt", normal, "zh"),
+            self.subtitle("show", "traditional.srt", normal, "zh"),
+            self.subtitle("show", "original.srt", normal, "en"),
+            self.subtitle("show", "long.srt", combined, "en"),
+            self.subtitle("show", "combined.srt", combined, "zh"),
+        ]
+        rows = [replace(row, episode=4) for row in rows]
+        self.assertEqual(rank_groups(rows, self.root), [rows[0]])
+
+    def test_several_short_clips_cannot_outvote_two_full_tracks(self):
+        short = "1\n00:00:00,000 --> 00:00:02,000\nHello\n\n2\n00:07:00,000 --> 00:07:01,000\nClip"
+        full = (
+            short
+            + "\n\n3\n00:30:10,000 --> 00:30:12,000\nMiddle\n\n4\n00:50:10,000 --> 00:50:12,000\nLast"
+        )
+        rows = [self.subtitle("show", f"clip{i}.srt", short) for i in range(3)]
+        rows += [
+            self.subtitle("show", "translated.srt", full, "zh"),
+            self.subtitle("show", "original.srt", full, "en"),
+        ]
+        rows = [replace(row, episode=4) for row in rows]
+        self.assertEqual(rank_groups(rows, self.root), [rows[3]])
+
+    def test_same_year_same_slug_remakes_have_distinct_documents(self):
+        rows = [
+            self.subtitle(
+                "lion",
+                "first.srt",
+                text,
+                category="movies",
+                folder=Path(f"movies/L/lion-{suffix}"),
+            )
+            for suffix, text in (("one", "first film"), ("two", "second film"))
+        ]
+        with closing(sqlite3.connect(":memory:")) as db:
+            populate(db, rows, self.root, "fixture")
+            self.assertEqual(
+                db.execute("SELECT count(DISTINCT work_id) FROM files").fetchone(), (2,)
+            )
+            self.assertEqual(
+                db.execute("""SELECT f.id FROM dialogue_fts d JOIN files f USING(work_id)
+                        WHERE d.dialogue MATCH '"second film"'""").fetchall(),
+                [(rows[1].id,)],
+            )
 
     def test_refuses_changed_or_linked_sources(self):
         rep = self.subtitle("alpha", "recording.srt", "Original dialogue")

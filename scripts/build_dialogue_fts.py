@@ -19,6 +19,7 @@ from importlib.resources import files
 from itertools import batched
 from multiprocessing import get_context
 from pathlib import Path
+from statistics import median
 from tempfile import TemporaryDirectory
 
 import pyarrow.parquet as pq
@@ -284,12 +285,18 @@ def select_variant(
     ]
     # Sparse captions spanning the whole runtime should not define coverage.
     max_cues = max((m.usable_cues for m in usable), default=0)
-    spans = sorted(m.span_seconds for m in usable if m.usable_cues * 4 >= max_cues)
-    # Episodes sometimes have a lone combined broadcast alongside several
-    # normal-duration variants. Do not demote those to fragments.
-    if group[0].episode is not None and len(spans) >= 3 and spans[-1] > 2 * spans[-2]:
-        spans.pop()
-    baseline = spans[-1] if spans else 0
+    longest = max(
+        (m.span_seconds for m in usable if m.usable_cues * 4 >= max_cues), default=0
+    )
+    baseline = longest
+    # Combined broadcasts can run for several episodes. Require two thirds
+    # within 10% of the median before treating a double-length cut as atypical.
+    # Include normal tracks with fewer cues than a concatenated broadcast.
+    if group[0].episode is not None and len(usable) >= 3:
+        typical = median(m.span_seconds for m in usable)
+        matching = sum(abs(m.span_seconds - typical) <= typical * 0.1 for m in usable)
+        if baseline > 2 * typical and matching * 3 >= 2 * len(usable):
+            baseline = typical
     grades = []
     for row, m in zip(group, metrics, strict=True):
         if not m.usable_cues:
@@ -320,12 +327,16 @@ def select_variant(
             "short timeline",
             "language, format or path",
         ]
-        if previous != selected or any(
-            m.outlier
-            or m.span_seconds is None
-            or (m.span_seconds or 0) < 300
-            or SPLIT_OR_ALTERNATE.search(r.path.name)
-            for r, m in zip(group, metrics, strict=True)
+        if (
+            previous != selected
+            or baseline != longest
+            or any(
+                m.outlier
+                or m.span_seconds is None
+                or (m.span_seconds or 0) < 300
+                or SPLIT_OR_ALTERNATE.search(r.path.name)
+                for r, m in zip(group, metrics, strict=True)
+            )
         ):
             print(
                 json.dumps(
@@ -334,7 +345,10 @@ def select_variant(
                         "release_id": group[selected].release_id,
                         "old": group[previous].id,
                         "new": group[selected].id,
-                        "reason": reasons[grades[previous]],
+                        "reason": reasons[grades[previous]]
+                        if previous != selected or baseline == longest
+                        else "majority episode duration",
+                        "baseline_seconds": baseline,
                         "variants": [
                             {
                                 "path": r.path.as_posix(),
