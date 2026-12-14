@@ -1,5 +1,8 @@
 import type { Database, SQLiteParam } from "bun:sqlite";
-import fsSync from "node:fs";
+import { closeIndex, getReadOnlyDbWithMeta } from "./database";
+
+export { SearchIndexUnavailableError } from "./database";
+
 import { LRUCache } from "lru-cache";
 import { escapeFts5Phrase, tradToSimp, validateQueryInput } from "./normalize";
 import { buildFileUrl } from "./subtitle-meta";
@@ -17,13 +20,6 @@ const MAX_META_LIMIT = 20;
 const MAX_QUOTE_LIMIT = 10;
 const MAX_SUBTITLE_LINES = 200;
 const MAX_SUBTITLE_BYTES = 100 * 1024;
-
-export class SearchIndexUnavailableError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "SearchIndexUnavailableError";
-  }
-}
 
 export class SearchValidationError extends Error {
   constructor(message: string) {
@@ -127,100 +123,25 @@ interface RawVariantRow extends Record<string, unknown> {
   line_count: number;
 }
 
-interface DbSingleton {
-  path: string;
-  mtimeMs: number;
-  db: Database;
-}
+// Tie the LRU to one read-only connection. SQLite runs synchronously so
+// subsequent requests observe the populated cache before their next lookup.
+let cachedDb: Database | undefined;
+const queryCache = new LRUCache<string, object>({ max: 2000, ttl: 600000 });
 
-let activeDb: DbSingleton | null = null;
-
-// L2 process-local LRU cache (auto-invalidated on DB mtimeMs change) + Single-flight dedupe
-const queryCache = new LRUCache<string, object>({
-  max: 2_000,
-  ttl: 10 * 60 * 1000,
-});
-const inFlightQueries = new Map<string, Promise<object>>();
-
-function getDbPath(): string {
-  return process.env.SUBTITLE_DB_PATH ?? "/data/subtitles.sqlite";
-}
-
-/** Open or reuse the read-only SQLite database singleton alongside file mtime metadata. */
-export async function getReadOnlyDbWithMeta(): Promise<{
-  db: Database;
-  mtimeMs: number;
-}> {
-  const sqliteMod = await import("bun:sqlite");
-  const dbPath = getDbPath();
-  let stat: fsSync.Stats;
-  try {
-    stat = fsSync.lstatSync(/*turbopackIgnore: true*/ dbPath);
-  } catch {
-    if (activeDb) {
-      activeDb.db.close();
-      activeDb = null;
-      queryCache.clear();
-    }
-    throw new SearchIndexUnavailableError(
-      "Search index database is not mounted yet.",
-    );
-  }
-
-  if (!stat.isFile()) {
-    throw new SearchIndexUnavailableError("Search index path is not a file.");
-  }
-
-  if (
-    activeDb &&
-    activeDb.path === dbPath &&
-    activeDb.mtimeMs === stat.mtimeMs
-  ) {
-    return { db: activeDb.db, mtimeMs: activeDb.mtimeMs };
-  }
-
-  if (activeDb) {
-    activeDb.db.close();
-    activeDb = null;
-    queryCache.clear();
-  }
-
-  const db = new sqliteMod.Database(dbPath, { readonly: true });
-  db.exec("PRAGMA query_only = ON;");
-  db.exec("PRAGMA cache_size = -32000;");
-  db.exec("PRAGMA temp_store = MEMORY;");
-
-  activeDb = { path: dbPath, mtimeMs: stat.mtimeMs, db };
-  return { db, mtimeMs: stat.mtimeMs };
-}
-
-/** Open or reuse the read-only SQLite database singleton, refreshing cleanly if replaced on disk. */
-async function getReadOnlyDb(): Promise<Database> {
-  const { db } = await getReadOnlyDbWithMeta();
-  return db;
-}
-
-/** Deduplicate identical concurrent cache misses via Single-flight Promise sharing. */
-async function withCachedSingleFlight<T extends object>(
+async function withCachedQuery<T extends object>(
   cacheKey: string,
   loader: (db: Database) => T,
 ): Promise<T> {
-  // Checking the file before the cache prevents serving results from an old index.
-  const db = await getReadOnlyDb();
+  const { db } = await getReadOnlyDbWithMeta();
+  if (cachedDb !== db) {
+    queryCache.clear();
+    cachedDb = db;
+  }
   const cached = queryCache.get(cacheKey);
   if (cached !== undefined) return cached as T;
-  const existing = inFlightQueries.get(cacheKey);
-  if (existing) return (await existing) as T;
-
-  const promise = Promise.resolve().then(() => loader(db));
-  inFlightQueries.set(cacheKey, promise);
-  try {
-    const result = await promise;
-    if (activeDb?.db === db) queryCache.set(cacheKey, result);
-    return result;
-  } finally {
-    inFlightQueries.delete(cacheKey);
-  }
+  const result = loader(db);
+  queryCache.set(cacheKey, result);
+  return result;
 }
 
 export interface SearchMetadataParams {
@@ -263,7 +184,7 @@ export async function searchMetadata(
     limit: safeLimit,
   });
 
-  return await withCachedSingleFlight(cacheKey, (db) => {
+  return await withCachedQuery(cacheKey, (db) => {
     const clauses: string[] = [];
     const bindParams: SQLiteParam[] = [];
 
@@ -403,7 +324,7 @@ export async function searchQuotes(
     limit: safeLimit,
   });
 
-  return await withCachedSingleFlight(cacheKey, (db) => {
+  return await withCachedQuery(cacheKey, (db) => {
     // Rank cheap row IDs first. CROSS JOIN keeps snippet generation bounded
     // by the result limit, even when 80 large documents contain the phrase.
     const hitRows = db
@@ -461,7 +382,7 @@ async function resolvePreviewFile(pathOrId: string) {
     if (isUnsafePathSegment(relative)) {
       throw new SearchValidationError("Invalid subtitle path or id");
     }
-    const db = await getReadOnlyDb();
+    const { db } = await getReadOnlyDbWithMeta();
     const row = db
       .query<{ path: string }>("SELECT path FROM files WHERE id = ? LIMIT 1")
       .get(relative);
@@ -570,10 +491,7 @@ export async function readSubtitlePaginated(
 
 /** Test helper to close active SQLite handle and clear L2 query cache cleanly. */
 export function resetSearchStateForTest(): void {
-  if (activeDb) {
-    activeDb.db.close();
-    activeDb = null;
-  }
+  closeIndex();
+  cachedDb = undefined;
   queryCache.clear();
-  inFlightQueries.clear();
 }

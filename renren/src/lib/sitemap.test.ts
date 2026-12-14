@@ -6,7 +6,11 @@ import path from "node:path";
 import { GET as sitemapIndexGet } from "@/app/sitemap.xml/route";
 import { GET as sitemapShardGet } from "@/app/sitemaps/[name]/route";
 import { resetSearchStateForTest } from "./search";
-import { escapeXml, parseSitemapChunkName } from "./sitemap";
+import {
+  escapeXml,
+  getFilesSitemapXml,
+  parseSitemapChunkName,
+} from "./sitemap";
 
 async function createSitemapFixtures(): Promise<{
   tmpDir: string;
@@ -231,4 +235,30 @@ describe("dynamic sitemap route handlers", () => {
       }
     }
   });
+});
+
+test("replacing an index with equal mtime invalidates sitemap data", async () => {
+  const { tmpDir, dbPath } = await createSitemapFixtures();
+  const previous = process.env.SUBTITLE_DB_PATH;
+  try {
+    process.env.SUBTITLE_DB_PATH = dbPath;
+    const stamp = new Date(1700000000000);
+    await fs.utimes(dbPath, stamp, stamp);
+    expect(await getFilesSitemapXml(4, 1)).toBeNull();
+    const replacement = path.join(tmpDir, "new.sqlite");
+    await fs.copyFile(dbPath, replacement);
+    const db = new Database(replacement);
+    db.run(
+      "INSERT INTO files SELECT 'f4','tv/new.srt',category,slug,title_en,title_zh,year,season,episode,lang,zh_script,ext,size_bytes,line_count,work_id FROM files WHERE id='f1'",
+    );
+    db.close();
+    await fs.utimes(replacement, stamp, stamp);
+    await fs.rename(replacement, dbPath);
+    expect(await getFilesSitemapXml(4, 1)).toContain("tv/new.srt");
+  } finally {
+    resetSearchStateForTest();
+    if (previous === undefined) delete process.env.SUBTITLE_DB_PATH;
+    else process.env.SUBTITLE_DB_PATH = previous;
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 });

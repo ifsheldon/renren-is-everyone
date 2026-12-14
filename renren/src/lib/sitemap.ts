@@ -1,5 +1,6 @@
+import type { Database } from "bun:sqlite";
+import { getReadOnlyDbWithMeta, SearchIndexUnavailableError } from "./database";
 import { getGalleryDataset } from "./gallery";
-import { getReadOnlyDbWithMeta, SearchIndexUnavailableError } from "./search";
 import { encodePathSegments } from "./subtitle-meta";
 
 export const SITEMAP_BASE_URL = "https://renren.alittlemagic.studio";
@@ -29,6 +30,21 @@ interface FileSitemapRow extends Record<string, unknown> {
 interface CountRow extends Record<string, unknown> {
   total: number;
   max_rowid: number | null;
+}
+
+const countsByIndex = new WeakMap<Database, CountRow>();
+
+function fileCounts(db: Database): CountRow {
+  const known = countsByIndex.get(db);
+  if (known) return known;
+  const counts = db
+    .query<CountRow>(
+      "SELECT (SELECT count(*) FROM files) AS total, (SELECT max(rowid) FROM files) AS max_rowid",
+    )
+    .get();
+  if (!counts) throw new SearchIndexUnavailableError("Missing file counts.");
+  countsByIndex.set(db, counts);
+  return counts;
 }
 
 interface UrlEntry {
@@ -97,10 +113,7 @@ export async function getSitemapIndex(pageSize = SITEMAP_CHUNK_SIZE): Promise<{
 
   try {
     const { db, mtimeMs } = await getReadOnlyDbWithMeta();
-    const row = db
-      .query<{ total: number }>("SELECT COUNT(*) AS total FROM files")
-      .get();
-    const total = Number(row?.total ?? 0);
+    const { total } = fileCounts(db);
     fileShardCount = total > 0 ? Math.ceil(total / pageSize) : 0;
     dbLastmod = formatUtcDate(mtimeMs);
     dbAvailable = true;
@@ -209,14 +222,7 @@ export async function getFilesSitemapXml(
   }
 
   const { db } = await getReadOnlyDbWithMeta();
-  const counts = db
-    .query<CountRow>(
-      "SELECT COUNT(*) AS total, MAX(rowid) AS max_rowid FROM files",
-    )
-    .get();
-
-  const total = Number(counts?.total ?? 0);
-  const maxRowid = Number(counts?.max_rowid ?? 0);
+  const { total, max_rowid: maxRowid } = fileCounts(db);
   const numShards = total > 0 ? Math.ceil(total / pageSize) : 0;
 
   if (shardIndex > numShards) {
