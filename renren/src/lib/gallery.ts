@@ -248,6 +248,23 @@ export function parseSeasonEpisode(
 }
 
 /**
+ * Reject empty segments, explicit traversal dots ("." / ".."), path separators, NULs, and dotfiles.
+ * Allows legitimate consecutive dots inside a filename (e.g. "x....ass").
+ */
+export function isUnsafePathSegment(segment: string): boolean {
+  return (
+    !segment ||
+    segment === "." ||
+    segment === ".." ||
+    segment.includes("/") ||
+    segment.includes("\\") ||
+    segment.includes("\0") ||
+    segment.startsWith(".") ||
+    segment === ".DS_Store"
+  );
+}
+
+/**
  * Safely resolve URL path segments inside the subtitle root, blocking traversal and symlinks.
  */
 export async function resolveSafeSubtitlePath(
@@ -259,17 +276,7 @@ export async function resolveSafeSubtitlePath(
   }
 
   for (const segment of segments) {
-    if (
-      !segment ||
-      segment === "." ||
-      segment === ".." ||
-      segment.includes("..") ||
-      segment.includes("/") ||
-      segment.includes("\\") ||
-      segment.includes("\0") ||
-      segment.startsWith(".") ||
-      segment === ".DS_Store"
-    ) {
+    if (isUnsafePathSegment(segment)) {
       return null;
     }
   }

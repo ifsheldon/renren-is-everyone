@@ -83,7 +83,28 @@ describe("resolveSafeSubtitlePath", () => {
       );
       expect(valid).toBe(fs.realpathSync(subFile));
 
+      const dottedFile = path.join(
+        movieDir,
+        "Breaking.Bad.S03E01.720p.Bluray.DD.5.1.x....ass",
+      );
+      fs.writeFileSync(dottedFile, "test-dots");
+      expect(
+        await resolveSafeSubtitlePath(
+          [
+            "movies",
+            "P",
+            "pulp-fiction-1994",
+            "Breaking.Bad.S03E01.720p.Bluray.DD.5.1.x....ass",
+          ],
+          tmpRoot,
+        ),
+      ).toBe(fs.realpathSync(dottedFile));
+
       expect(await resolveSafeSubtitlePath(["..", ".env"], tmpRoot)).toBeNull();
+      expect(await resolveSafeSubtitlePath(["../.env"], tmpRoot)).toBeNull();
+      expect(
+        await resolveSafeSubtitlePath(["tv", "..", ".env"], tmpRoot),
+      ).toBeNull();
       expect(
         await resolveSafeSubtitlePath(["movies", ".DS_Store"], tmpRoot),
       ).toBeNull();

@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { type NextRequest, NextResponse } from "next/server";
-import { resolveSafeSubtitlePath } from "@/lib/gallery";
+import { isUnsafePathSegment, resolveSafeSubtitlePath } from "@/lib/gallery";
 
 type RouteContext = {
   params: Promise<{ path: string[] }>;
@@ -25,15 +25,7 @@ export async function GET(
   // Reject explicit traversal segments before filesystem resolution
   if (
     decodedSegments.length === 0 ||
-    decodedSegments.some(
-      (segment) =>
-        !segment ||
-        segment === "." ||
-        segment === ".." ||
-        segment.includes("..") ||
-        segment.startsWith(".") ||
-        segment === ".DS_Store",
-    )
+    decodedSegments.some((segment) => isUnsafePathSegment(segment))
   ) {
     return NextResponse.json(
       { error: "Invalid subtitle path" },

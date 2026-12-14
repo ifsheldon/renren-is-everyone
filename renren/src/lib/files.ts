@@ -1,6 +1,8 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { LRUCache } from "lru-cache";
+import { isUnsafePathSegment } from "./gallery";
 
 const SUBTITLE_DIR =
   process.env.SUBTITLE_DIR ??
@@ -14,6 +16,46 @@ export type FileEntry = {
   isDirectory: boolean;
   path: string;
 };
+
+/**
+ * Safely resolve a relative path within SUBTITLE_DIR without false-positiving on filenames
+ * containing consecutive dots (e.g. "Breaking.Bad.S03E01.720p.Bluray.DD.5.1.x....ass").
+ */
+async function resolveSafeRelativePath(
+  relativePath: string,
+): Promise<string | null> {
+  const rootDir = path.resolve(SUBTITLE_DIR);
+  if (relativePath === "") {
+    return rootDir;
+  }
+  if (relativePath.includes("\\") || relativePath.includes("\0")) {
+    return null;
+  }
+
+  const segments = relativePath.split("/");
+  if (segments.some((segment) => isUnsafePathSegment(segment))) {
+    return null;
+  }
+
+  const candidate = path.resolve(rootDir, ...segments);
+  if (candidate !== rootDir && !candidate.startsWith(`${rootDir}${path.sep}`)) {
+    return null;
+  }
+
+  try {
+    const realRoot = fsSync.realpathSync(rootDir);
+    const realTarget = await fs.realpath(candidate);
+    if (
+      realTarget !== realRoot &&
+      !realTarget.startsWith(`${realRoot}${path.sep}`)
+    ) {
+      return null;
+    }
+    return realTarget;
+  } catch {
+    return null;
+  }
+}
 
 // Initialize separate LRU Caches for different data types to avoid 'any'
 const dirCache = new LRUCache<string, FileEntry[]>({
@@ -48,15 +90,15 @@ export async function getSubtitleFiles(
     return cached;
   }
 
-  // Basic security check to prevent directory traversal
-  if (relativePath.includes("..")) {
-    throw new Error("Invalid path");
+  const dirPath = await resolveSafeRelativePath(relativePath);
+  if (!dirPath) {
+    return [];
   }
 
-  const dirPath = path.join(SUBTITLE_DIR, relativePath);
-
   try {
-    const entries = await fs.readdir(dirPath, { withFileTypes: true });
+    const entries = await fs.readdir(/*turbopackIgnore: true*/ dirPath, {
+      withFileTypes: true,
+    });
 
     const files = entries
       .filter(
@@ -92,24 +134,20 @@ export async function getFileContent(
     return cached;
   }
 
-  // Basic security check
-  if (relativePath.includes("..")) {
+  const filePath = await resolveSafeRelativePath(relativePath);
+  if (!filePath) {
     return null;
   }
-
-  // Explicitly block .DS_Store
-  if (path.basename(relativePath) === ".DS_Store") {
-    return null;
-  }
-
-  const filePath = path.join(SUBTITLE_DIR, relativePath);
 
   try {
-    const stats = await fs.stat(filePath);
+    const stats = await fs.stat(/*turbopackIgnore: true*/ filePath);
     if (stats.isDirectory()) {
       return null;
     }
-    const content = await fs.readFile(filePath, "utf-8");
+    const content = await fs.readFile(
+      /*turbopackIgnore: true*/ filePath,
+      "utf-8",
+    );
     fileCache.set(cacheKey, content);
     return content;
   } catch (error) {
@@ -125,13 +163,13 @@ export async function isDirectory(relativePath: string): Promise<boolean> {
     return cached;
   }
 
-  if (relativePath.includes("..")) {
+  const filePath = await resolveSafeRelativePath(relativePath);
+  if (!filePath) {
     return false;
   }
 
-  const filePath = path.join(SUBTITLE_DIR, relativePath);
   try {
-    const stats = await fs.stat(filePath);
+    const stats = await fs.stat(/*turbopackIgnore: true*/ filePath);
     const isDir = stats.isDirectory();
     isDirCache.set(cacheKey, isDir);
     return isDir;
