@@ -19,7 +19,7 @@ import type {
   WorkCategory,
 } from "./gallery-types";
 import { encodePathSegments, isLetterBucketList } from "./subtitle-meta";
-import { parseArchivePath, resolveSafeSubtitlePath } from "./subtitle-path";
+import { parseArchivePath } from "./subtitle-path";
 
 function temporaryDirectory() {
   const root = path.resolve("../.search-work");
@@ -83,55 +83,6 @@ describe("parseSeasonEpisode", () => {
     );
     expect(courseParsed.episodeKey).toBe("L03");
     expect(courseParsed.episodeNumber).toBe(3);
-  });
-});
-
-describe("resolveSafeSubtitlePath", () => {
-  test("allows valid nested file and rejects traversal or dotfiles", async () => {
-    const tmpRoot = temporaryDirectory();
-    const movieDir = path.join(tmpRoot, "movies", "P", "pulp-fiction-1994");
-    fs.mkdirSync(movieDir, { recursive: true });
-    const subFile = path.join(movieDir, "sample.ass");
-    fs.writeFileSync(subFile, "test");
-
-    try {
-      const valid = await resolveSafeSubtitlePath(
-        ["movies", "P", "pulp-fiction-1994", "sample.ass"],
-        tmpRoot,
-      );
-      expect(valid).toBe(fs.realpathSync(subFile));
-
-      const dottedFile = path.join(
-        movieDir,
-        "Breaking.Bad.S03E01.720p.Bluray.DD.5.1.x....ass",
-      );
-      fs.writeFileSync(dottedFile, "test-dots");
-      expect(
-        await resolveSafeSubtitlePath(
-          [
-            "movies",
-            "P",
-            "pulp-fiction-1994",
-            "Breaking.Bad.S03E01.720p.Bluray.DD.5.1.x....ass",
-          ],
-          tmpRoot,
-        ),
-      ).toBe(fs.realpathSync(dottedFile));
-
-      expect(await resolveSafeSubtitlePath(["..", ".env"], tmpRoot)).toBeNull();
-      expect(await resolveSafeSubtitlePath(["../.env"], tmpRoot)).toBeNull();
-      expect(
-        await resolveSafeSubtitlePath(["tv", "..", ".env"], tmpRoot),
-      ).toBeNull();
-      expect(
-        await resolveSafeSubtitlePath(["movies", ".DS_Store"], tmpRoot),
-      ).toBeNull();
-      expect(
-        await resolveSafeSubtitlePath(["movies", "P", "missing.srt"], tmpRoot),
-      ).toBeNull();
-    } finally {
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
-    }
   });
 });
 

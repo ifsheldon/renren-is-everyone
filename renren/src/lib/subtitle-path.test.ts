@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { NextRequest } from "next/server";
 import { GET as download } from "@/app/api/download/[...path]/route";
-import { getFileContent, getSubtitleFiles } from "./files";
+import { getArchivePage } from "./files";
 import { buildFileUrl } from "./subtitle-meta";
 
 test("directory, reader and downloads agree on original bytes, types and links", async () => {
@@ -15,6 +15,12 @@ test("directory, reader and downloads agree on original bytes, types and links",
     download(new NextRequest("http://localhost/api/download"), {
       params: Promise.resolve({ path: filename.split("/") }),
     });
+  async function names() {
+    const page = await getArchivePage(["tv"]);
+    if (page?.kind !== "directory") throw new Error("Expected a TV directory");
+    return page.files.map((file) => file.name);
+  }
+  const pageFor = (name: string) => getArchivePage(name.split("/"));
   try {
     await fs.mkdir(path.join(root, "tv"), { recursive: true });
     const binary = Buffer.from([0x50, 0x47, 0, 255]);
@@ -31,23 +37,26 @@ test("directory, reader and downloads agree on original bytes, types and links",
     );
     await fs.symlink(root, path.join(root, "linked"));
     await fs.symlink(temp, path.join(root, "outside"));
-    expect((await getSubtitleFiles("tv")).map((x) => x.name)).toEqual([
-      "a.SUP",
-      "show 100%....srt",
-    ]);
-    expect(await getFileContent("tv/a.SUP")).toBeNull();
-    expect(await getFileContent(filename)).toBe(text.toString());
+    expect(await names()).toEqual(["a.SUP", "show 100%....srt"]);
+    const downloadOnly = await pageFor("tv/a.SUP");
+    expect(downloadOnly?.kind).toBe("binary");
+    expect(downloadOnly?.content === undefined).toBe(true);
+    expect((await pageFor(filename))?.content).toBe(text.toString());
     for (const unsafe of [
       "tv/alias.ass",
+      "tv/../outer.srt",
+      "../outer.srt",
+      "movies/.DS_Store",
+      "tv/missing.srt",
       "tv/private.json",
       "tv/.hidden.ass",
       `linked/${filename}`,
       "outside/outer.srt",
-      "tv",
     ]) {
-      expect(await getFileContent(unsafe)).toBeNull();
+      expect(await pageFor(unsafe)).toBeNull();
       expect((await request(unsafe)).status >= 400).toBe(true);
     }
+    expect((await request("tv")).status).toBe(404);
     expect(buildFileUrl("tv/a.SUP", "zh")).toBe("/api/download/tv/a.SUP");
     expect(buildFileUrl(filename, "zh")).toBe(
       "/zh/file/tv/show%20100%25....srt",
@@ -63,6 +72,12 @@ test("directory, reader and downloads agree on original bytes, types and links",
       );
     }
     await (await request(filename)).body?.cancel();
+    // A file replacement must also invalidate the reader and listing.
+    await fs.writeFile(path.join(root, "tv/other.srt"), "new version");
+    expect(await names()).toContain("other.srt");
+    await fs.rename(path.join(root, "tv/other.srt"), path.join(root, filename));
+    expect((await pageFor(filename))?.content).toBe("new version");
+    expect(await names()).toEqual(["a.SUP", filename.split("/")[1]]);
   } finally {
     if (original === undefined) delete process.env.SUBTITLE_DIR;
     else process.env.SUBTITLE_DIR = original;

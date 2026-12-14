@@ -77,6 +77,7 @@ Category and language filters apply to the title and file list only.
 The first file on a quote hit is the indexed subtitle.
 Use the returned `fileUrl` directly for the reader or binary download.
 Directory and gallery links send binary tracks directly to downloads.
+The reader and directory listing check the current file identity and modification time before reusing cached content.
 The archive accepts regular ASS, SSA, SRT, SUB, VTT and SUP files and rejects symlink aliases, hidden entries and unsupported extensions.
 Use `/api/download/` followed by the individually URL-encoded path segments to retrieve an original file.
 

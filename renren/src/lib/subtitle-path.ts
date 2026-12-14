@@ -1,4 +1,4 @@
-import { constants } from "node:fs";
+import { constants, type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -6,6 +6,7 @@ declare const archivePath: unique symbol;
 export type ArchivePath = string & { readonly [archivePath]: true };
 type ArchiveEntry = {
   absolute: string;
+  stat: Stats;
   relative: ArchivePath;
   kind: "directory" | "text" | "binary";
 };
@@ -54,12 +55,14 @@ export async function resolveEntry(
     if ((await fs.realpath(/*turbopackIgnore: true*/ absolute)) !== absolute)
       return null;
     const stat = await fs.lstat(/*turbopackIgnore: true*/ absolute);
-    if (stat.isDirectory()) return { kind: "directory", absolute, relative };
+    if (stat.isDirectory())
+      return { kind: "directory", absolute, relative, stat };
     if (!stat.isFile() || !isSubtitleName(relative)) return null;
     return {
       kind: /\.sup$/i.test(relative) ? "binary" : "text",
       absolute,
       relative,
+      stat,
     };
   } catch (error) {
     if (
@@ -70,16 +73,6 @@ export async function resolveEntry(
       return null;
     throw error;
   }
-}
-
-export async function resolveSafeSubtitlePath(
-  segments: readonly string[],
-  root?: string,
-) {
-  const relative = parseArchivePath(segments);
-  return relative
-    ? ((await resolveEntry(relative, root))?.absolute ?? null)
-    : null;
 }
 
 /** Check the opened descriptor before handing it off to the reader or stream. */
