@@ -223,7 +223,7 @@ def _read_editorial(source: Path | None) -> tuple[dict, dict]:
         for work in json.loads(owned_path(source).read_text(encoding="utf-8"))["works"]:
             if work.get("tmdbId") and work.get("tmdbType") in ("movie", "tv"):
                 key = work["category"], work["tmdbType"], work["tmdbId"]
-                by_media[key] = work
+                by_media.setdefault(key, []).append(work)
             elif work.get("relPath"):
                 by_folder[work["relPath"]] = work
     return by_folder, by_media
@@ -241,17 +241,25 @@ def _editorial_match(row: dict, by_folder: dict, by_media: dict) -> dict | None:
             return work
         return None
     category = row["category"]
+    # Some TV folders contain a film. Reuse a movie record there only for
+    # the same folder, since a TV series may share that numeric ID.
     kinds = ("movie",) if category == "movies" else ("movie", "tv")
     matches = [
-        by_media[(category, kind, row["tmdb_id"])]
+        work
         for kind in kinds
-        if (category, kind, row["tmdb_id"]) in by_media
+        for work in by_media.get((category, kind, row["tmdb_id"]), [])
+        if (not row["year"] or not work.get("year") or row["year"] == work["year"])
+        and (
+            category != "tv" or kind == "tv" or work.get("relPath") == row["folder_rel"]
+        )
     ]
     if len(matches) == 1:
         return matches[0]
-    return next(
-        (work for work in matches if work.get("relPath") == row["folder_rel"]), None
-    )
+    for key, target in (("relPath", row["folder_rel"]), ("slug", row["slug"])):
+        exact = [work for work in matches if work.get(key) == target]
+        if len(exact) == 1:
+            return exact[0]
+    return None
 
 
 def _featured_quote(
@@ -316,6 +324,42 @@ def _apply_editorial(record: dict, source: dict) -> None:
         record["titleZh"] = source.get("titleZh") or record["titleEn"]
 
 
+def _validate_metadata(work: dict) -> None:
+    """Refuse malformed editorial data before replacing the previous gallery."""
+    for key in (
+        "titleEn",
+        "titleZh",
+        "originalTitle",
+        "tagline",
+        "overviewZh",
+        "overviewEn",
+        "imdbId",
+    ):
+        if work.get(key) is not None and not isinstance(work[key], str):
+            raise ValueError(f"Invalid {key} for {work['id']}")
+    if work["endYear"] is not None and type(work["endYear"]) is not int:
+        raise ValueError(f"Invalid endYear for {work['id']}")
+    vote = work["voteAverage"]
+    if vote is not None and (type(vote) not in (float, int) or not math.isfinite(vote)):
+        raise ValueError(f"Invalid voteAverage for {work['id']}")
+    quote = work["featuredQuote"]
+    if quote and (
+        not all(isinstance(quote.get(key), str) for key in ("zh", "en", "sourceFile"))
+        or ("locator" in quote and not isinstance(quote["locator"], str))
+    ):
+        raise ValueError(f"Invalid featuredQuote for {work['id']}")
+    for key in ("genresZh", "genresEn", "originCountries", "aliases"):
+        if not isinstance(work[key], list) or not all(
+            isinstance(value, str) for value in work[key]
+        ):
+            raise ValueError(f"Invalid {key} for {work['id']}")
+    for key in ("posterPath", "backdropPath"):
+        if work[key] is not None and not re.fullmatch(
+            r"/[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+", work[key]
+        ):
+            raise ValueError(f"Invalid {key} for {work['id']}")
+
+
 def build_gallery(
     *,
     db_path: Path,
@@ -373,25 +417,18 @@ def build_gallery(
                 kind = "movie" if row["category"] == "movies" else "tv"
                 raw = client.fetch(Media(kind, row["tmdb_id"]))
                 if raw:
-                    detail = _compact_detail(kind, raw)
+                    date = "release_date" if kind == "movie" else "first_air_date"
+                    year = parse_year(raw.get(date))
+                    if not year or not row["year"] or year == row["year"]:
+                        detail = _compact_detail(kind, raw)
             work = make_work(row, detail, generated)
             if previous:
                 _apply_editorial(work, previous)
             work["featuredQuote"] = _featured_quote(db, root, work, previous, pilot)
+            _validate_metadata(work)
             works.append(work)
     pinned = {rel: index for index, rel in enumerate(PINNED_HERO_RELS)}
     works.sort(key=lambda work: curation_sort_key(work, pinned))
-    for work in works:
-        for key in ("genresZh", "genresEn", "originCountries", "aliases"):
-            if not isinstance(work[key], list) or not all(
-                isinstance(value, str) for value in work[key]
-            ):
-                raise ValueError(f"Invalid {key} for {work['id']}")
-        for key in ("posterPath", "backdropPath"):
-            if work[key] is not None and not re.fullmatch(
-                r"/[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+", work[key]
-            ):
-                raise ValueError(f"Invalid {key} for {work['id']}")
     if not works or len({(w["category"], w["slug"]) for w in works}) != len(works):
         raise ValueError("Empty or ambiguous gallery")
     payload = {

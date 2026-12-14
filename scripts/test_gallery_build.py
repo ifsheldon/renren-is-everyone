@@ -21,7 +21,7 @@ class GalleryTest(unittest.TestCase):
         self.root = Path(tmp.name)
         self.movie = Media("movie", 1)
 
-    def test_offline_membership_and_failed_refresh(self):
+    def gallery_inputs(self):
         db_path = self.root / "index.sqlite"
         with sqlite3.connect(db_path) as db:
             db.executescript("""
@@ -68,6 +68,10 @@ class GalleryTest(unittest.TestCase):
             "metadata_input": inputs,
             "cache_dir": self.root,
         }
+        return inputs, target, args
+
+    def test_offline_membership_and_failed_refresh(self):
+        _, target, args = self.gallery_inputs()
         with patch("tmdb_client.urllib.request.urlopen") as request:
             build_gallery(**args, offline=True)
             request.assert_not_called()
@@ -87,6 +91,35 @@ class GalleryTest(unittest.TestCase):
         ):
             build_gallery(**args, offline=False)
         self.assertEqual(json.loads(target.read_text()), payload)
+
+    def test_conflicting_years_and_invalid_editorial_fields(self):
+        inputs, target, args = self.gallery_inputs()
+        # Some remakes share a mistaken TMDB ID in legacy records.
+        old = json.loads(inputs.read_text())
+        movie = old["works"][0]
+        movie["tmdbId"] = 1
+        inputs.write_text(json.dumps(old))
+        new = build_gallery(**args, offline=True)
+        self.assertTrue(all(not w["posterPath"] for w in new["works"]))
+        with patch.object(
+            TmdbClient,
+            "fetch",
+            side_effect=lambda media: {
+                "id": media.id,
+                "poster_path": "/remake.jpg",
+                "release_date": "2019-07-01",
+            },
+        ):
+            online = build_gallery(**args, offline=True)
+        self.assertIsNone(
+            next(w for w in online["works"] if w["year"] == 1994)["posterPath"]
+        )
+        movie["year"] = 1994
+        movie["overviewEn"] = ["invalid"]
+        inputs.write_text(json.dumps(old))
+        with self.assertRaises(ValueError):
+            build_gallery(**args, offline=True)
+        self.assertEqual(json.loads(target.read_text()), online)
 
     @patch("tmdb_client.time.sleep")
     @patch("tmdb_client.urllib.request.urlopen")
