@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { ActionModal } from "./ActionModal";
 import { SearchIcon } from "./gallery/GalleryIcons";
 import { SearchExperience } from "./SearchExperience";
@@ -18,7 +18,11 @@ export function GlobalSearchModal({ lang }: Props) {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if (
+        !e.repeat &&
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === "k"
+      ) {
         e.preventDefault();
         setIsOpen((prev) => !prev);
       }
@@ -26,6 +30,15 @@ export function GlobalSearchModal({ lang }: Props) {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
+
+  // Keep keyboard users at the invoking control after Escape or dismissal.
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    const previous = document.activeElement;
+    return () => {
+      if (previous instanceof HTMLElement) previous.focus();
+    };
+  }, [isOpen]);
 
   const titleId = `global-search-modal-title-${lang}`;
 

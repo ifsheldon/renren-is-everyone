@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
 import { GalleryTopBar } from "@/components/gallery/GalleryTopBar";
+import { SearchExperience } from "@/components/SearchExperience";
 import {
-  SearchExperience,
-  type SearchMode,
-} from "@/components/SearchExperience";
+  parseSearchParams,
+  type RawSearchParams,
+  searchParamsFor,
+} from "@/lib/search-params";
 
 export const dynamic = "force-dynamic";
 
@@ -13,25 +15,10 @@ export const metadata: Metadata = {
     "Search all 5,810 works, 317,940 subtitle files, and full-text dialogue across the RenRen is Everyone archive.",
 };
 
-type Props = {
-  searchParams: Promise<{
-    q?: string;
-    mode?: string;
-    category?: string;
-    lang?: string;
-  }>;
-};
-
-function parseMode(raw?: string): SearchMode {
-  const lower = raw?.toLowerCase();
-  if (lower === "meta" || lower === "quote" || lower === "all") {
-    return lower;
-  }
-  return "all";
-}
+type Props = { searchParams: Promise<RawSearchParams> };
 
 export default async function SearchPage({ searchParams }: Props) {
-  const sp = await searchParams;
+  const sp = parseSearchParams(await searchParams);
   return (
     <div className="min-h-screen bg-[var(--gallery-bg-canvas)] text-[var(--gallery-text-primary)] transition-colors duration-300">
       <GalleryTopBar lang="en" currentPath="/search" activeTab="search" />
@@ -49,10 +36,8 @@ export default async function SearchPage({ searchParams }: Props) {
         <SearchExperience
           lang="en"
           variant="page"
-          initialQuery={sp.q ?? ""}
-          initialMode={parseMode(sp.mode)}
-          initialCategory={sp.category ?? ""}
-          initialLang={sp.lang ?? ""}
+          key={searchParamsFor(sp).toString()}
+          initialParams={sp}
           autoFocus={!sp.q}
         />
       </main>

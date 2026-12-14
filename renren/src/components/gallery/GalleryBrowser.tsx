@@ -2,13 +2,17 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
+  fetchGalleryPage,
+  type GalleryList,
+  GalleryPagination,
+} from "@/lib/gallery-pagination";
+import {
+  GALLERY_SORT_KEYS,
   type GalleryPageResponse,
-  type GallerySortKey,
   type GalleryWork,
   WORK_CATEGORIES,
-  type WorkCategory,
 } from "@/lib/gallery-types";
 import { CATEGORY_META, formatSubtitleCount } from "./categoryMeta";
 import {
@@ -27,142 +31,29 @@ type Props = {
   lang: "en" | "zh";
 };
 
-type SortKey = GallerySortKey;
-
-const PAGE_SIZE = 48;
-
 export function GalleryBrowser({ heroPool, initialPage, lang }: Props) {
   const [heroIndex, setHeroIndex] = useState(0);
-  const [selectedCategory, setSelectedCategory] = useState<
-    "all" | WorkCategory
-  >("all");
-  const [query, setQuery] = useState("");
-  const [sortBy, setSortBy] = useState<SortKey>("curated");
-  const [shuffleSeed, setShuffleSeed] = useState(1);
-
-  const [items, setItems] = useState<GalleryWork[]>(initialPage.items);
-  const [totalMatches, setTotalMatches] = useState(initialPage.total);
-  const [currentPage, setCurrentPage] = useState(initialPage.page);
-  const [hasMore, setHasMore] = useState(initialPage.hasMore);
-  const [isLoading, setIsLoading] = useState(false);
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const hasInteractedRef = useRef(false);
-  const prevQueryRef = useRef("");
+  const [list, setList] = useState<GalleryList | null>(null);
+  const [pagination] = useState(
+    () => new GalleryPagination(initialPage, setList, fetchGalleryPage),
+  );
+  useEffect(() => () => pagination.cancel(), [pagination]);
+  const { selection, data, status } = list ?? pagination.state;
+  const { category: selectedCategory, query, sort: sortBy } = selection;
+  const { items, total: totalMatches, hasMore } = data;
+  const isLoading = status === "loading";
+  const isLoadingMore = status === "loadingMore";
+  const failed = status === "failed" || status === "failedMore";
 
   const heroWork = heroPool[heroIndex % Math.max(heroPool.length, 1)] ?? null;
   const { categoryCounts, totalCatalogWorks, totalArchiveSubtitles } =
     initialPage;
-
-  useEffect(() => {
-    const queryChanged = prevQueryRef.current !== query;
-    prevQueryRef.current = query;
-
-    const isDefaultState =
-      selectedCategory === "all" && query === "" && sortBy === "curated";
-
-    if (!hasInteractedRef.current) {
-      if (isDefaultState) {
-        return;
-      }
-      hasInteractedRef.current = true;
-    }
-
-    const controller = new AbortController();
-    const delay = queryChanged && query.trim().length > 0 ? 220 : 0;
-
-    const timer = window.setTimeout(async () => {
-      setIsLoading(true);
-      try {
-        const params = new URLSearchParams({
-          category: selectedCategory,
-          sort: sortBy,
-          page: "1",
-          pageSize: String(PAGE_SIZE),
-        });
-        const trimmed = query.trim();
-        if (trimmed) {
-          params.set("q", trimmed);
-        }
-        if (sortBy === "shuffle") {
-          params.set("seed", String(shuffleSeed));
-        }
-
-        const resp = await fetch(`/api/gallery?${params.toString()}`, {
-          signal: controller.signal,
-        });
-        if (!resp.ok) {
-          return;
-        }
-        const data = (await resp.json()) as GalleryPageResponse;
-        setItems(data.items);
-        setTotalMatches(data.total);
-        setCurrentPage(data.page);
-        setHasMore(data.hasMore);
-      } catch (err) {
-        if ((err as Error).name !== "AbortError") {
-          // Keep current list on transient network error
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          setIsLoading(false);
-        }
-      }
-    }, delay);
-
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [selectedCategory, query, sortBy, shuffleSeed]);
-
-  const handleLoadMore = async () => {
-    if (isLoadingMore || !hasMore) return;
-    setIsLoadingMore(true);
-    try {
-      const nextPage = currentPage + 1;
-      const params = new URLSearchParams({
-        category: selectedCategory,
-        sort: sortBy,
-        page: String(nextPage),
-        pageSize: String(PAGE_SIZE),
-      });
-      const trimmed = query.trim();
-      if (trimmed) {
-        params.set("q", trimmed);
-      }
-      if (sortBy === "shuffle") {
-        params.set("seed", String(shuffleSeed));
-      }
-      const resp = await fetch(`/api/gallery?${params.toString()}`);
-      if (!resp.ok) {
-        return;
-      }
-      const data = (await resp.json()) as GalleryPageResponse;
-      setItems((prev) => {
-        const seen = new Set(prev.map((w) => w.id));
-        const next = data.items.filter((w) => !seen.has(w.id));
-        return [...prev, ...next];
-      });
-      setTotalMatches(data.total);
-      setCurrentPage(data.page);
-      setHasMore(data.hasMore);
-    } finally {
-      setIsLoadingMore(false);
-    }
-  };
 
   const galleryBase = lang === "zh" ? "/zh/gallery" : "/gallery";
 
   const handleHeroCycle = () => {
     if (heroPool.length <= 1) return;
     setHeroIndex((prev) => (prev + 1) % heroPool.length);
-  };
-
-  const handleSortChange = (nextSort: SortKey) => {
-    setSortBy(nextSort);
-    if (nextSort === "shuffle") {
-      setShuffleSeed((s) => s + 1);
-    }
   };
 
   const heroTitle = heroWork
@@ -362,7 +253,7 @@ export function GalleryBrowser({ heroPool, initialPage, lang }: Props) {
             <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
               <button
                 type="button"
-                onClick={() => setSelectedCategory("all")}
+                onClick={() => pagination.select({ category: "all" })}
                 className={`shrink-0 cursor-pointer rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                   selectedCategory === "all"
                     ? "border-[var(--gallery-accent-warm)] bg-[var(--gallery-accent-warm-soft)] text-[var(--gallery-text-primary)]"
@@ -382,7 +273,7 @@ export function GalleryBrowser({ heroPool, initialPage, lang }: Props) {
                   <button
                     key={cat}
                     type="button"
-                    onClick={() => setSelectedCategory(cat)}
+                    onClick={() => pagination.select({ category: cat })}
                     className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                       isActive
                         ? "bg-[var(--gallery-bg-card)] text-[var(--gallery-text-primary)]"
@@ -418,7 +309,7 @@ export function GalleryBrowser({ heroPool, initialPage, lang }: Props) {
                 <input
                   type="search"
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => pagination.select({ query: e.target.value })}
                   placeholder={
                     lang === "zh"
                       ? "搜片名、译名或类型…"
@@ -432,7 +323,7 @@ export function GalleryBrowser({ heroPool, initialPage, lang }: Props) {
                 {query.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => setQuery("")}
+                    onClick={() => pagination.select({ query: "" })}
                     aria-label={lang === "zh" ? "清空搜索" : "Clear search"}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer rounded-full p-0.5 text-[var(--gallery-text-muted)] transition-colors hover:text-[var(--gallery-text-primary)]"
                   >
@@ -444,7 +335,12 @@ export function GalleryBrowser({ heroPool, initialPage, lang }: Props) {
               <div className="relative shrink-0">
                 <select
                   value={sortBy}
-                  onChange={(e) => handleSortChange(e.target.value as SortKey)}
+                  onChange={(e) => {
+                    const sort = GALLERY_SORT_KEYS.find(
+                      (key) => key === e.target.value,
+                    );
+                    if (sort) pagination.select({ sort });
+                  }}
                   aria-label={lang === "zh" ? "排序方式" : "Sort order"}
                   className="h-9 cursor-pointer appearance-none rounded-full border border-[var(--gallery-border)] bg-[var(--gallery-bg-card)] pl-3.5 pr-9 text-xs font-medium text-[var(--gallery-text-primary)] transition-colors hover:border-[var(--gallery-accent-warm)]/40 focus:border-[var(--gallery-accent-warm)] focus:outline-none"
                 >
@@ -470,8 +366,27 @@ export function GalleryBrowser({ heroPool, initialPage, lang }: Props) {
           </div>
         </section>
 
+        {failed && (
+          <div
+            role="alert"
+            className="mb-5 flex items-center justify-between rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-sm"
+          >
+            <span>
+              {lang === "zh"
+                ? "加载失败，保留上次的结果。"
+                : "Could not load this page. Showing previous results."}
+            </span>
+            <button
+              type="button"
+              className="cursor-pointer font-semibold underline"
+              onClick={() => pagination.retry()}
+            >
+              {lang === "zh" ? "重试" : "Retry"}
+            </button>
+          </div>
+        )}
         {/* Poster Wall Grid */}
-        {items.length === 0 && !isLoading ? (
+        {items.length === 0 && !isLoading && !failed ? (
           <div className="rounded-2xl border border-[var(--gallery-border)] bg-[var(--gallery-bg-surface)] px-6 py-16 text-center">
             <p className="font-display text-2xl text-[var(--gallery-text-primary)]">
               {lang === "zh"
@@ -487,8 +402,7 @@ export function GalleryBrowser({ heroPool, initialPage, lang }: Props) {
               <button
                 type="button"
                 onClick={() => {
-                  setSelectedCategory("all");
-                  setQuery("");
+                  pagination.select({ category: "all", query: "" });
                 }}
                 className="cursor-pointer rounded-full bg-[var(--gallery-accent-warm)] px-5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90"
               >
@@ -535,8 +449,8 @@ export function GalleryBrowser({ heroPool, initialPage, lang }: Props) {
               {hasMore && (
                 <button
                   type="button"
-                  onClick={handleLoadMore}
-                  disabled={isLoadingMore}
+                  onClick={() => pagination.loadMore()}
+                  disabled={status !== "ready"}
                   className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[var(--gallery-border)] bg-[var(--gallery-bg-card)] px-6 py-2.5 text-xs font-semibold text-[var(--gallery-text-primary)] shadow-xs transition-all hover:border-[var(--gallery-accent-warm)]/50 hover:bg-[var(--gallery-bg-surface)] disabled:cursor-wait disabled:opacity-60"
                 >
                   {isLoadingMore

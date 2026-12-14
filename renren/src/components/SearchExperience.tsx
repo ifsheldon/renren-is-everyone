@@ -1,14 +1,20 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { isValidCategory, WORK_CATEGORIES } from "@/lib/gallery-types";
 import type { MetadataResult, QuoteResult } from "@/lib/search";
 import { splitQuoteSnippet } from "@/lib/search-highlight";
+import {
+  LANG_OPTIONS,
+  parseSearchParams,
+  type SearchMode,
+  type SearchParams,
+  searchParamsFor,
+  updateSearch,
+} from "@/lib/search-params";
 import { CATEGORY_META } from "./gallery/categoryMeta";
 import { ArrowRightIcon, CloseIcon, SearchIcon } from "./gallery/GalleryIcons";
-
-export type SearchMode = "all" | "meta" | "quote";
 
 interface SearchApiResponse {
   mode: SearchMode;
@@ -20,10 +26,7 @@ interface SearchApiResponse {
 type Props = {
   lang: "en" | "zh";
   variant: "modal" | "page";
-  initialQuery?: string;
-  initialMode?: SearchMode;
-  initialCategory?: string;
-  initialLang?: string;
+  initialParams?: SearchParams;
   autoFocus?: boolean;
   onNavigate?: () => void;
 };
@@ -34,17 +37,6 @@ const SAMPLE_QUERIES = [
   "凜冬將至",
   "winter is coming",
   "I am the one who knocks",
-] as const;
-
-const LANG_OPTIONS = [
-  { value: "", labelZh: "全部语言", labelEn: "All languages" },
-  { value: "zh-en", labelZh: "中英双语 (zh-en)", labelEn: "Bilingual (zh-en)" },
-  { value: "zh", labelZh: "中文 (zh)", labelEn: "Chinese (zh)" },
-  { value: "en", labelZh: "英文 (en)", labelEn: "English (en)" },
-  { value: "ja", labelZh: "日语 (ja)", labelEn: "Japanese (ja)" },
-  { value: "ko", labelZh: "韩语 (ko)", labelEn: "Korean (ko)" },
-  { value: "de", labelZh: "德语 (de)", labelEn: "German (de)" },
-  { value: "fr", labelZh: "法语 (fr)", labelEn: "French (fr)" },
 ] as const;
 
 function formatEpisodeTag(
@@ -81,22 +73,21 @@ function localizeFileHref(fileUrl: string, lang: "en" | "zh"): string {
 export function SearchExperience({
   lang,
   variant,
-  initialQuery = "",
-  initialMode = "all",
-  initialCategory = "",
-  initialLang = "",
+  initialParams = parseSearchParams({}),
   autoFocus = false,
   onNavigate,
 }: Props) {
-  const [query, setQuery] = useState(initialQuery);
-  const [mode, setMode] = useState<SearchMode>(initialMode);
-  const [category, setCategory] = useState(initialCategory);
-  const [trackLang, setTrackLang] = useState(initialLang);
+  const [request, dispatch] = useReducer(updateSearch, {
+    params: initialParams,
+    delay: 280,
+  });
+  const { q: query, mode, category, lang: trackLang } = request.params;
+  const change = (patch: Partial<SearchParams>) =>
+    dispatch({ type: "change", patch });
 
   const [results, setResults] = useState<SearchApiResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [submitTick, setSubmitTick] = useState(0);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -106,20 +97,12 @@ export function SearchExperience({
     }
   }, [autoFocus]);
 
+  const qs = searchParamsFor(request.params).toString();
+  const fullSearchHref = `${lang === "zh" ? "/zh/search" : "/search"}${qs ? `?${qs}` : ""}`;
   useEffect(() => {
-    if (variant !== "page" || typeof window === "undefined") {
-      return;
-    }
-    const params = new URLSearchParams();
-    const trimmed = query.trim();
-    if (trimmed) params.set("q", trimmed);
-    if (mode !== "all") params.set("mode", mode);
-    if (category) params.set("category", category);
-    if (trackLang) params.set("lang", trackLang);
-    const qs = params.toString();
-    const base = lang === "zh" ? "/zh/search" : "/search";
-    window.history.replaceState(null, "", qs ? `${base}?${qs}` : base);
-  }, [variant, lang, query, mode, category, trackLang]);
+    if (variant === "page")
+      window.history.replaceState(null, "", fullSearchHref);
+  }, [variant, fullSearchHref]);
 
   const trimmed = query.trim();
   const charCount = [...trimmed].length;
@@ -135,24 +118,19 @@ export function SearchExperience({
     }
 
     const controller = new AbortController();
-    const delay = submitTick > 0 ? 0 : 280;
+    setResults(null);
+    setErrorMsg(null);
+    setIsLoading(true);
 
     const timer = window.setTimeout(async () => {
-      setIsLoading(true);
-      setErrorMsg(null);
       try {
-        const params = new URLSearchParams({
-          q: trimmed,
-          mode,
-          limit: variant === "page" ? "20" : "10",
-        });
-        if (category) params.set("category", category);
-        if (trackLang) params.set("lang", trackLang);
-
+        const params = searchParamsFor(request.params);
+        params.set("limit", variant === "page" ? "20" : "10");
         const resp = await fetch(`/api/search?${params.toString()}`, {
           signal: controller.signal,
         });
 
+        if (controller.signal.aborted) return;
         if (!resp.ok) {
           if (resp.status === 429) {
             setErrorMsg(
@@ -170,6 +148,7 @@ export function SearchExperience({
             const body = (await resp.json().catch(() => null)) as {
               error?: string;
             } | null;
+            if (controller.signal.aborted) return;
             setErrorMsg(
               body?.error ??
                 (lang === "zh"
@@ -182,9 +161,12 @@ export function SearchExperience({
         }
 
         const data = (await resp.json()) as SearchApiResponse;
-        setResults(data);
+        if (!controller.signal.aborted) setResults(data);
       } catch (err) {
-        if ((err as Error).name !== "AbortError") {
+        if (
+          !controller.signal.aborted &&
+          (err as Error).name !== "AbortError"
+        ) {
           setErrorMsg(
             lang === "zh"
               ? "网络请求失败，请检查连接后重试。"
@@ -196,33 +178,15 @@ export function SearchExperience({
           setIsLoading(false);
         }
       }
-    }, delay);
+    }, request.delay);
 
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [
-    trimmed,
-    charCount,
-    minChars,
-    mode,
-    category,
-    trackLang,
-    variant,
-    lang,
-    submitTick,
-  ]);
+  }, [charCount, minChars, request, variant, lang]);
 
   const galleryBase = lang === "zh" ? "/zh/gallery" : "/gallery";
-  const fullPageParams = new URLSearchParams();
-  if (trimmed) fullPageParams.set("q", trimmed);
-  if (mode !== "all") fullPageParams.set("mode", mode);
-  if (category) fullPageParams.set("category", category);
-  if (trackLang) fullPageParams.set("lang", trackLang);
-  const fullSearchHref = `${lang === "zh" ? "/zh/search" : "/search"}${
-    fullPageParams.toString() ? `?${fullPageParams.toString()}` : ""
-  }`;
 
   const quotes = results?.quotes ?? [];
   const meta = results?.meta ?? [];
@@ -234,7 +198,7 @@ export function SearchExperience({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          setSubmitTick((t) => t + 1);
+          dispatch({ type: "submit" });
         }}
         className="space-y-3"
       >
@@ -245,8 +209,7 @@ export function SearchExperience({
             type="search"
             value={query}
             onChange={(e) => {
-              setSubmitTick(0);
-              setQuery(e.target.value);
+              change({ q: e.target.value });
             }}
             placeholder={
               lang === "zh"
@@ -262,7 +225,7 @@ export function SearchExperience({
             <button
               type="button"
               onClick={() => {
-                setQuery("");
+                change({ q: "" });
                 inputRef.current?.focus();
               }}
               aria-label={lang === "zh" ? "清空关键词" : "Clear query"}
@@ -293,7 +256,7 @@ export function SearchExperience({
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => setMode(tab.key)}
+                  onClick={() => change({ mode: tab.key })}
                   className={`cursor-pointer rounded-full px-3 py-1 transition-colors ${
                     active
                       ? "bg-[var(--gallery-bg-card)] text-[var(--gallery-text-primary)] shadow-xs"
@@ -306,11 +269,23 @@ export function SearchExperience({
             })}
           </div>
 
-          {variant === "page" && (
+          {variant === "page" && mode !== "quote" && (
             <div className="flex flex-wrap items-center gap-2">
+              {mode === "all" && (
+                <span className="text-xs text-[var(--gallery-text-secondary)]">
+                  {lang === "zh"
+                    ? "仅筛选片名与字幕文件"
+                    : "Titles and files only"}
+                </span>
+              )}
               <select
                 value={category}
-                onChange={(e) => setCategory(e.target.value)}
+                onChange={(e) =>
+                  change({
+                    category: parseSearchParams({ category: e.target.value })
+                      .category,
+                  })
+                }
                 aria-label={lang === "zh" ? "按分类筛选" : "Filter category"}
                 className="h-8 cursor-pointer rounded-full border border-[var(--gallery-border)] bg-[var(--gallery-bg-card)] px-3 text-xs text-[var(--gallery-text-primary)] focus:border-[var(--gallery-accent-warm)] focus:outline-none"
               >
@@ -328,7 +303,11 @@ export function SearchExperience({
 
               <select
                 value={trackLang}
-                onChange={(e) => setTrackLang(e.target.value)}
+                onChange={(e) =>
+                  change({
+                    lang: parseSearchParams({ lang: e.target.value }).lang,
+                  })
+                }
                 aria-label={lang === "zh" ? "按语言筛选" : "Filter language"}
                 className="h-8 cursor-pointer rounded-full border border-[var(--gallery-border)] bg-[var(--gallery-bg-card)] px-3 text-xs text-[var(--gallery-text-primary)] focus:border-[var(--gallery-accent-warm)] focus:outline-none"
               >
@@ -357,8 +336,7 @@ export function SearchExperience({
                 key={sample}
                 type="button"
                 onClick={() => {
-                  setSubmitTick((t) => t + 1);
-                  setQuery(sample);
+                  dispatch({ type: "submit", query: sample });
                 }}
                 className="cursor-pointer rounded-full border border-[var(--gallery-border)] bg-[var(--gallery-bg-card)] px-3 py-1 text-xs text-[var(--gallery-text-primary)] transition-colors hover:border-[var(--gallery-accent-warm)]/45"
               >
@@ -390,7 +368,10 @@ export function SearchExperience({
       )}
 
       {errorMsg && (
-        <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-[var(--gallery-text-primary)]">
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-[var(--gallery-text-primary)]"
+        >
           {errorMsg}
         </div>
       )}

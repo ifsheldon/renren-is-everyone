@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
 import { GalleryTopBar } from "@/components/gallery/GalleryTopBar";
+import { SearchExperience } from "@/components/SearchExperience";
 import {
-  SearchExperience,
-  type SearchMode,
-} from "@/components/SearchExperience";
+  parseSearchParams,
+  type RawSearchParams,
+  searchParamsFor,
+} from "@/lib/search-params";
 
 export const dynamic = "force-dynamic";
 
@@ -13,25 +15,10 @@ export const metadata: Metadata = {
     "检索人人字幕组档案全部 5,810 部作品、317,940 份字幕文件，或输入台词反查影视作品与剧集。",
 };
 
-type Props = {
-  searchParams: Promise<{
-    q?: string;
-    mode?: string;
-    category?: string;
-    lang?: string;
-  }>;
-};
-
-function parseMode(raw?: string): SearchMode {
-  const lower = raw?.toLowerCase();
-  if (lower === "meta" || lower === "quote" || lower === "all") {
-    return lower;
-  }
-  return "all";
-}
+type Props = { searchParams: Promise<RawSearchParams> };
 
 export default async function ZhSearchPage({ searchParams }: Props) {
-  const sp = await searchParams;
+  const sp = parseSearchParams(await searchParams);
   return (
     <div className="min-h-screen bg-[var(--gallery-bg-canvas)] text-[var(--gallery-text-primary)] transition-colors duration-300">
       <GalleryTopBar lang="zh" currentPath="/search" activeTab="search" />
@@ -49,10 +36,8 @@ export default async function ZhSearchPage({ searchParams }: Props) {
         <SearchExperience
           lang="zh"
           variant="page"
-          initialQuery={sp.q ?? ""}
-          initialMode={parseMode(sp.mode)}
-          initialCategory={sp.category ?? ""}
-          initialLang={sp.lang ?? ""}
+          key={searchParamsFor(sp).toString()}
+          initialParams={sp}
           autoFocus={!sp.q}
         />
       </main>

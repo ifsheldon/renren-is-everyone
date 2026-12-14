@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { AgentsInfo } from "@/components/AgentsInfo";
 import { DownloadInfo } from "@/components/DownloadInfo";
@@ -113,7 +114,7 @@ export function GalleryTopBar({
             <Link
               href={directoryHref}
               className={`rounded-full px-3 py-1 transition-colors ${
-                !isGallery
+                activeTab === "directory"
                   ? "bg-[var(--gallery-bg-card)] text-[var(--gallery-text-primary)] shadow-xs"
                   : "text-[var(--gallery-text-secondary)] hover:text-[var(--gallery-text-primary)]"
               }`}
@@ -202,17 +203,35 @@ export function GalleryTopBar({
             )}
           </button>
 
-          <Link
-            href={switchLangHref}
-            className="inline-flex h-8 items-center rounded-full border border-[var(--gallery-border)] bg-[var(--gallery-bg-card)] px-2.5 text-xs font-medium text-[var(--gallery-text-primary)] transition-colors hover:border-[var(--gallery-accent-warm)]/40 hover:bg-[var(--gallery-bg-surface)] sm:px-3.5"
-          >
-            <span className="sm:hidden">{lang === "en" ? "中" : "EN"}</span>
-            <span className="hidden sm:inline">
-              {lang === "en" ? "中文" : "English"}
-            </span>
-          </Link>
+          {activeTab === "search" ? (
+            <SearchLanguageLink lang={lang} href={switchLangHref} />
+          ) : (
+            <LanguageLink lang={lang} href={switchLangHref} />
+          )}
         </div>
       </div>
     </header>
+  );
+}
+
+type LanguageProps = { lang: Props["lang"]; href: string };
+
+function SearchLanguageLink({ lang, href }: LanguageProps) {
+  // Next updates this hook after the search page replaces its URL.
+  const qs = useSearchParams()?.toString();
+  return <LanguageLink lang={lang} href={qs ? `${href}?${qs}` : href} />;
+}
+
+function LanguageLink({ lang, href }: LanguageProps) {
+  return (
+    <Link
+      href={href}
+      className="inline-flex h-8 items-center rounded-full border border-[var(--gallery-border)] bg-[var(--gallery-bg-card)] px-2.5 text-xs font-medium text-[var(--gallery-text-primary)] transition-colors hover:border-[var(--gallery-accent-warm)]/40 hover:bg-[var(--gallery-bg-surface)] sm:px-3.5"
+    >
+      <span className="sm:hidden">{lang === "en" ? "中" : "EN"}</span>
+      <span className="hidden sm:inline">
+        {lang === "en" ? "中文" : "English"}
+      </span>
+    </Link>
   );
 }

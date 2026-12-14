@@ -137,9 +137,13 @@
 3. **静态预渲染页防 React Hydration Error #418**：`app/not-found.tsx` 会被静态构建为 `/_not-found`。任何在全局或 404 组件内读取 `usePathname()` 来区分 `/zh` 与展示路径的逻辑（如 `NotFoundView.tsx`、`Footer.tsx`），必须在 `useEffect` 设置 `mounted = true` 后再生效。
 4. **代码规范**：遵照 [`renren/AGENTS.md`](file:///home/Maple/code/renren-is-everyone/renren/AGENTS.md)，仅使用 `bun` 管理依赖、禁止任何 `any`、改动后以 Biome 格式化并检查通过。
 
-### 6.3 后续扩展指南（如全库搜索与全量画廊）
-- **新增全库搜索（对接 `/api/search`）**：建议在 [`GalleryTopBar.tsx`](file:///home/Maple/code/renren-is-everyone/renren/src/components/gallery/GalleryTopBar.tsx) 右侧工具区加入一个圆形胶囊搜索触发按钮（`⌘K` 快捷键打开暖调搜索浮层，或跳转 `/search` / `/zh/search`）。搜索结果分为「作品元数据」与「台词原文匹配」两栏，**台词片段卡片直接复用左边框 `3px` `--gallery-accent-subtitle` 的经典双语字幕卡片样式**，点击可直达作品详情页或对应集数的阅读器 `/file/...`。
-- **扩展至全量 5,810 部作品**：保持 `2:3` 海报与活版书封混合网格视觉不变，但务必切换为服务端分页/按需查询，避免首屏一次性序列化数千条 JSON 到客户端。
+### 6.3 全库搜索和画廊分页
+
+- 顶栏支持 `⌘K` 和 `Ctrl+K` 打开全库搜索，按 `Escape` 关闭并将焦点还给原控件。
+- `/search` 和 `/zh/search` 共用查询参数规则。重复参数只取第一个值，无效选项恢复为默认值，切换语言时保留搜索条件。
+- “全部”模式明确标注分类和语言仅筛选片名与字幕文件。“台词反查”隐藏这两个选项，也不把它们写入分享链接或 API 请求。
+- 输入停止 280 毫秒后检索，按回车或点击示例立即检索一次。后续输入恢复等待时间。
+- 海报墙按页加载。更换分类、关键词、排序或随机种子时取消旧请求，第一页加载完成前禁用“加载更多”。失败时保留上次结果，显示重试按钮。
 
 ---
 
