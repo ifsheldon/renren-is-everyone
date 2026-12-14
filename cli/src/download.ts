@@ -13,47 +13,8 @@ import {
   FTS_FILENAME,
   FTS_ZST_FILENAME,
 } from "./cache.js";
+import { type DownloadContext, REF_MAX_AGE_MS } from "./snapshot.js";
 import { openReadOnlySqlite } from "./sqlite.js";
-
-export const DEFAULT_HF_REPO = "renren-archive/renren-subtitles";
-export const DEFAULT_HF_REVISION = "main";
-const CATALOG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-
-/** Build a Hugging Face dataset file resolve URL (defaults to `main` branch). */
-export function buildHfResolveUrl(
-  repo: string,
-  revision: string,
-  relPath:
-    | typeof CATALOG_FILENAME
-    | typeof FTS_ZST_FILENAME
-    | `data/${string}.parquet`,
-): URL {
-  const parts = repo.split("/");
-  if (
-    parts.length !== 2 ||
-    parts.some((part) => !/^[\w-][\w.-]*$/.test(part))
-  ) {
-    throw new Error("Expected --repo owner/name");
-  }
-  if (
-    revision
-      .split("/")
-      .some((segment) => !segment || segment === "." || segment === "..")
-  ) {
-    throw new Error("Invalid dataset revision");
-  }
-  const url = new URL("https://huggingface.co");
-  url.pathname = [
-    "datasets",
-    ...parts,
-    "resolve",
-    revision,
-    ...relPath.split("/"),
-  ]
-    .map(encodeURIComponent)
-    .join("/");
-  return url;
-}
 
 /** Query remote `Content-Length` via HEAD without downloading payload. */
 export async function headContentLength(url: URL): Promise<number | null> {
@@ -143,15 +104,6 @@ async function downloadIndex(
   }
 }
 
-export interface DownloadContext {
-  repo: string;
-  revision: string;
-  cacheDir: string;
-  yes: boolean;
-  offline: boolean;
-  refresh: boolean;
-}
-
 /** Ensure `catalog.parquet` exists locally, prompting/gating before network access. */
 export async function ensureCatalogParquet(
   ctx: DownloadContext,
@@ -161,18 +113,18 @@ export async function ensureCatalogParquet(
   if (
     cached &&
     (ctx.offline ||
-      (!ctx.refresh && Date.now() - cached.mtimeMs <= CATALOG_MAX_AGE_MS))
+      (!ctx.refresh && Date.now() - cached.mtimeMs <= REF_MAX_AGE_MS))
   ) {
     return catalogPath;
   }
 
-  if (ctx.offline) {
+  if (ctx.offline || ctx.source.kind !== "managed") {
     throw new Error(
       `Offline mode enabled and ${CATALOG_FILENAME} is not cached in ${ctx.cacheDir}. Run 'renren-sub-search pull --catalog -y' when online.`,
     );
   }
 
-  const url = buildHfResolveUrl(ctx.repo, ctx.revision, CATALOG_FILENAME);
+  const url = ctx.source.url(CATALOG_FILENAME);
   const sizeBytes = (await headContentLength(url)) ?? 21 * 1024 * 1024;
   const label = cached
     ? `refresh ${CATALOG_FILENAME}`
@@ -185,9 +137,6 @@ export async function ensureCatalogParquet(
   });
 
   if (!ok) {
-    if (cached) {
-      return catalogPath;
-    }
     throw new Error(`Download cancelled for ${CATALOG_FILENAME}.`);
   }
 
@@ -203,13 +152,13 @@ export async function ensureFtsSqlite(ctx: DownloadContext): Promise<string> {
     return sqlitePath;
   }
 
-  if (ctx.offline) {
+  if (ctx.offline || ctx.source.kind !== "managed") {
     throw new Error(
       `Offline mode enabled and ${FTS_FILENAME} is not cached in ${ctx.cacheDir}. Run 'renren-sub-search pull --fts -y' when online.`,
     );
   }
 
-  const url = buildHfResolveUrl(ctx.repo, ctx.revision, FTS_ZST_FILENAME);
+  const url = ctx.source.url(FTS_ZST_FILENAME);
   const sizeBytes = (await headContentLength(url)) ?? 3_330_000_000;
   const ok = await confirmAction({
     actionLabel: `download and decompress ${FTS_ZST_FILENAME}`,

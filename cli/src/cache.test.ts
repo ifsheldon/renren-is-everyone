@@ -11,21 +11,16 @@ import {
   FTS_ZST_FILENAME,
   getCacheStatus,
 } from "./cache.js";
-import {
-  DEFAULT_HF_REPO,
-  DEFAULT_HF_REVISION,
-  type DownloadContext,
-  ensureCatalogParquet,
-  ensureFtsSqlite,
-} from "./download.js";
+import { ensureCatalogParquet, ensureFtsSqlite } from "./download.js";
+
+import { DatasetRef, type DownloadContext, SnapshotRef } from "./snapshot.js";
 
 async function withCache(run: (ctx: DownloadContext) => Promise<void>) {
   const cacheDir = await fs.mkdtemp(path.join(process.cwd(), ".cache-test-"));
   const originalFetch = globalThis.fetch;
   try {
     await run({
-      repo: DEFAULT_HF_REPO,
-      revision: DEFAULT_HF_REVISION,
+      source: new SnapshotRef(new DatasetRef(), "a".repeat(40)),
       cacheDir,
       yes: true,
       offline: true,
@@ -43,6 +38,7 @@ async function sqliteFixture(cacheDir: string) {
   const file = path.join(cacheDir, "fixture.sqlite");
   const db = new Database(file);
   try {
+    db.exec("PRAGMA synchronous = OFF");
     db.exec("CREATE TABLE sample AS SELECT randomblob(524288) AS data");
   } finally {
     db.close();
@@ -56,6 +52,7 @@ test("clean preserves unrelated files in an explicit cache directory", async () 
       "README.md",
       "catalog.parquet.bak",
       "dialogue_fts.sqlite.old",
+      `catalog.parquet.${"a".repeat(32)}.part`,
     ];
     for (const filename of [...unrelated, CATALOG_FILENAME, FTS_FILENAME]) {
       await fs.writeFile(path.join(cacheDir, filename), filename);
@@ -77,7 +74,12 @@ test("clean preserves unrelated files in an explicit cache directory", async () 
 
 test("--allow-download alone cannot authorize noninteractive cleanup", async () => {
   await withCache(async ({ cacheDir }) => {
-    const file = path.join(cacheDir, CATALOG_FILENAME);
+    const commit = "a".repeat(40);
+    const managed = new SnapshotRef(new DatasetRef(), commit).directory(
+      cacheDir,
+    );
+    await fs.mkdir(managed);
+    const file = path.join(managed, CATALOG_FILENAME);
     await fs.writeFile(file, "catalog");
     const result = spawnSync(
       process.execPath,
@@ -85,6 +87,8 @@ test("--allow-download alone cannot authorize noninteractive cleanup", async () 
         path.join(import.meta.dirname, "index.ts"),
         "clean",
         "--allow-download",
+        "--revision",
+        commit,
         "--cache-dir",
         cacheDir,
       ],

@@ -9,12 +9,9 @@ import {
 } from "hyparquet";
 import { compressors } from "hyparquet-compressors";
 import { cachedFileStat, checkCacheDirectory, confirmAction } from "./cache.js";
-import {
-  buildHfResolveUrl,
-  type DownloadContext,
-  headContentLength,
-} from "./download.js";
+import { headContentLength } from "./download.js";
 import { normalizeForSearch } from "./normalize.js";
+import type { DownloadContext } from "./snapshot.js";
 
 export interface CatalogEntry {
   id: string;
@@ -379,12 +376,12 @@ export async function fetchSubtitleByEntry(
   if (useLocal) {
     fileBuffer = await asyncBufferFromFile(localShardPath);
   } else {
-    if (ctx.offline) {
+    if (ctx.offline || ctx.source.kind !== "managed") {
       throw new Error(
         `Offline mode enabled and shard ${entry.shard} is not cached locally.`,
       );
     }
-    const url = buildHfResolveUrl(ctx.repo, ctx.revision, entry.shard);
+    const url = ctx.source.url(entry.shard);
     const totalShardBytes = await headContentLength(url);
     const estRangeBytes = Math.min(
       2 * 1024 * 1024,

@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import {
   CACHE_APP_NAME,
@@ -12,19 +11,14 @@ import {
   getCacheStatus,
   resolveCacheDir,
 } from "./cache.js";
-import {
-  buildHfResolveUrl,
-  DEFAULT_HF_REPO,
-  DEFAULT_HF_REVISION,
-  ensureCatalogParquet,
-  ensureFtsSqlite,
-} from "./download.js";
+import { ensureCatalogParquet, ensureFtsSqlite } from "./download.js";
 import { searchQuotesSqlite } from "./fts.js";
 import {
   escapeFts5Phrase,
   normalizeForSearch,
   tradToSimp,
 } from "./normalize.js";
+import { DatasetRef, DEFAULT_HF_REPO, SnapshotRef } from "./snapshot.js";
 
 describe("normalize", () => {
   test("converts Traditional Chinese and folds European diacritics", () => {
@@ -81,7 +75,7 @@ describe("cache directory, gating, and cleanup", () => {
   });
 
   test("cleanCache supports selective and full cleanup and removes empty dir", async () => {
-    const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), "renren-cache-"));
+    const tmpBase = await fs.mkdtemp(path.join(process.cwd(), "renren-cache-"));
     const cacheDir = path.join(tmpBase, CACHE_APP_NAME);
     await fs.mkdir(cacheDir, { recursive: true });
     await fs.writeFile(path.join(cacheDir, CATALOG_FILENAME), "parquet-bytes");
@@ -120,33 +114,29 @@ describe("cache directory, gating, and cleanup", () => {
 });
 
 describe("download URLs and offline/confirmation gates", () => {
-  test("HF URL defaults to main revision", () => {
-    const url = buildHfResolveUrl(
-      DEFAULT_HF_REPO,
-      DEFAULT_HF_REVISION,
-      "catalog.parquet",
+  test("only resolved commit URLs can be used to download files", () => {
+    const ref = new DatasetRef();
+    expect(ref.requestedRef).toBe("main");
+    const commit = "a".repeat(40);
+    expect(new SnapshotRef(ref, commit).url("catalog.parquet").href).toBe(
+      `https://huggingface.co/datasets/${DEFAULT_HF_REPO}/resolve/${commit}/catalog.parquet`,
     );
-    expect(url.href).toBe(
-      `https://huggingface.co/datasets/${DEFAULT_HF_REPO}/resolve/main/catalog.parquet`,
-    );
-    const branch = buildHfResolveUrl(
-      DEFAULT_HF_REPO,
-      "refs/pr/9",
-      "catalog.parquet",
-    );
-    expect(branch.pathname).toContain("/resolve/refs%2Fpr%2F9/");
+    expect(() => new SnapshotRef(ref, "main")).toThrow(/commit/);
     for (const repo of ["../x", "a/b?repo", "a/b/../c"]) {
-      expect(() => buildHfResolveUrl(repo, "main", "catalog.parquet")).toThrow(
-        /owner\/name/,
+      expect(() => new DatasetRef(repo)).toThrow(/owner\/name/);
+    }
+    for (const revision of ["../x", "/main", "main?other", ""]) {
+      expect(() => new DatasetRef(DEFAULT_HF_REPO, revision)).toThrow(
+        /revision/,
       );
     }
   });
-
   test("offline mode rejects missing catalog and FTS sqlite without network", async () => {
-    const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), "renren-offline-"));
+    const tmpBase = await fs.mkdtemp(
+      path.join(process.cwd(), "renren-offline-"),
+    );
     const ctx = {
-      repo: DEFAULT_HF_REPO,
-      revision: DEFAULT_HF_REVISION,
+      source: { kind: "local" as const },
       cacheDir: tmpBase,
       yes: true,
       offline: true,
@@ -163,11 +153,12 @@ describe("download URLs and offline/confirmation gates", () => {
 
 describe("SQLite FTS5 quote search", () => {
   test("matches Traditional->Simplified Chinese, English phrases, short LIKE fallback, and safe operator escaping", async () => {
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "renren-fts-"));
+    const tmpDir = await fs.mkdtemp(path.join(process.cwd(), "renren-fts-"));
     const dbPath = path.join(tmpDir, "dialogue_fts.sqlite");
 
     const db = new Database(dbPath);
     db.exec(`
+      PRAGMA synchronous = OFF;
       CREATE TABLE works (
         work_id INTEGER PRIMARY KEY,
         category TEXT NOT NULL,

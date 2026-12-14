@@ -28,6 +28,10 @@ bun cli/dist/index.js --offline pull --status
 Choose a result's file ID or exact path.
 For binary files (such as `.sup`) use `fetch` with `-o` and an unused destination.
 Use `pull --status` to check for missing indexes.
+Managed caches isolate each repository and commit.
+Use `--revision` with the resolved commit shown in status when multiple commands must read identical data.
+For a flat local dataset use `--offline` with `--cache-dir` or `RENREN_SUB_SEARCH_CACHE` and omit `--repo` and `--revision`.
+Keep this directory separate from the managed cache.
 
 ## Configured service (Hosted MCP & HTTP API)
 

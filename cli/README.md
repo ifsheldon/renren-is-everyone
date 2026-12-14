@@ -62,9 +62,15 @@ bun cli/dist/index.js --offline fetch 522700513c1ca6a8 -o india-special.ass
 
 `--cache-dir` overrides `RENREN_SUB_SEARCH_CACHE` and the platform cache directory named `renren-sub-search`.
 `--offline` prevents all network requests.
-Keep each dataset revision in a separate cache directory.
 The remote defaults are `--repo renren-archive/renren-subtitles --revision main`.
-The CLI can refresh a catalog after 24 hours and reuses the SQLite database until explicitly refreshed.
+The CLI resolves a branch or tag to one commit for the entire command and stores each repository and commit in its own directory under the cache root.
+It rechecks a moving revision and refreshes an expired catalog after 24 hours.
+Use a full 40-character commit ID with `--revision` to pin a snapshot.
+The CLI reuses the SQLite index only for that commit.
+An online refresh updates the saved revision after the requested operations succeed.
+Use `--offline` to reuse the last successful revision without network access.
+For a flat local directory, set `--cache-dir` or `RENREN_SUB_SEARCH_CACHE` and pass `--offline` without `--repo` or `--revision`.
+Use a separate cache root for managed downloads.
 
 With an available remote dataset, `pull --catalog` fetches the metadata index and `pull --fts` streams and decompresses the dialogue database.
 Allow space for the expanded database and any existing copy during refresh.
@@ -75,6 +81,8 @@ Interactive downloads and cache deletion require confirmation.
 Use `--allow-download` to authorize downloads in a non-interactive process.
 `--yes` also authorizes deletion with `clean`.
 Use `pull --status` to inspect the selected cache before running `clean --catalog` or `clean --fts`.
+Status and cleanup always use local information and apply to one selected snapshot.
+Cleanup refuses flat local datasets.
 Avoid cleanup in a directory used by a running server.
 
 ## Verification

@@ -8,9 +8,9 @@ export const CATALOG_FILENAME = "catalog.parquet";
 export const FTS_FILENAME = "dialogue_fts.sqlite";
 export const FTS_ZST_FILENAME = "dialogue_fts.sqlite.zst";
 
-/** Allow only known artifacts, including interrupted pulls in the same directory. */
+/** Never include another pull's private, randomly named staging file. */
 function cacheKind(name: string): "catalog" | "fts" | undefined {
-  const file = name.replace(/(?:\.[a-f0-9]{32})?\.part$/, "");
+  const file = name.replace(/\.part$/, "");
   if (file === CATALOG_FILENAME) return "catalog";
   if (file === FTS_FILENAME || file === FTS_ZST_FILENAME) return "fts";
 }

@@ -7,12 +7,13 @@ import {
   searchCatalogParquet,
 } from "./catalog.js";
 
+import { DatasetRef, SnapshotRef } from "./snapshot.js";
+
 // Tiny synthetic Parquet files mirror the archive's UTF-8 and binary columns.
 const cacheDir = path.join(import.meta.dirname, "fixtures");
 const catalog = path.join(cacheDir, "catalog.parquet");
 const offline = {
-  repo: "local/fixtures",
-  revision: "main",
+  source: { kind: "local" as const },
   cacheDir,
   offline: true,
   yes: false,
@@ -141,6 +142,7 @@ describe("Parquet catalog and fetch", () => {
         fetchSubtitleByEntry(entry, {
           ...offline,
           cacheDir: path.join(cacheDir, "missing"),
+          source: new SnapshotRef(new DatasetRef(), "a".repeat(40)),
           offline: false,
           yes: true,
         }),

@@ -3,49 +3,29 @@ import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
-import {
-  cleanCache,
-  formatBytes,
-  getCacheStatus,
-  resolveCacheDir,
-} from "./cache.js";
+import { formatBytes } from "./cache.js";
 import {
   fetchSubtitleByEntry,
   findCatalogEntry,
   searchCatalogParquet,
 } from "./catalog.js";
-import {
-  DEFAULT_HF_REPO,
-  DEFAULT_HF_REVISION,
-  type DownloadContext,
-  ensureCatalogParquet,
-  ensureFtsSqlite,
-} from "./download.js";
+import { ensureCatalogParquet, ensureFtsSqlite } from "./download.js";
 import { searchQuotesSqlite } from "./fts.js";
+import {
+  activateSnapshot,
+  cleanSnapshot,
+  getSnapshotStatus,
+  resolveSnapshot,
+} from "./snapshot.js";
 
 interface GlobalOptions {
-  repo: string;
-  revision: string;
+  repo?: string;
+  revision?: string;
   cacheDir?: string;
   yes: boolean;
   allowDownload: boolean;
   offline: boolean;
   json: boolean;
-  refresh?: boolean;
-}
-
-function buildDownloadContext(
-  opts: GlobalOptions,
-  refresh = false,
-): DownloadContext {
-  return {
-    repo: opts.repo,
-    revision: opts.revision,
-    cacheDir: resolveCacheDir(opts.cacheDir),
-    yes: opts.yes || opts.allowDownload,
-    offline: opts.offline,
-    refresh,
-  };
 }
 
 function parseIntOpt(value: string, name: string): number {
@@ -68,12 +48,11 @@ program
     "Search & fetch RenRen is Everyone subtitles from Hugging Face Parquet/FTS5 indexes",
   )
   .version("0.1.0")
-  .option("--repo <owner/name>", "Hugging Face dataset repo", DEFAULT_HF_REPO)
   .option(
-    "--revision <rev>",
-    "Hugging Face git revision (defaults to main)",
-    DEFAULT_HF_REVISION,
+    "--repo <owner/name>",
+    "Hugging Face dataset repo (default: renren-archive/renren-subtitles)",
   )
+  .option("--revision <rev>", "Hugging Face git revision (defaults to main)")
   .option(
     "--cache-dir <path>",
     "Override cache directory (default folder name: renren-sub-search)",
@@ -132,7 +111,10 @@ program
       },
     ) => {
       const globals = program.opts<GlobalOptions>();
-      const ctx = buildDownloadContext(globals, cmdOpts.refresh);
+      const ctx = await resolveSnapshot(
+        globals,
+        cmdOpts.refresh ? "refresh" : "use",
+      );
       const catalogPath = await ensureCatalogParquet(ctx);
       const limit = Math.min(
         Math.max(parseIntOpt(cmdOpts.limit, "limit"), 1),
@@ -156,6 +138,7 @@ program
           : undefined,
         limit,
       });
+      await activateSnapshot(ctx);
 
       if (globals.json) {
         process.stdout.write(`${JSON.stringify(results, null, 2)}\n`);
@@ -189,10 +172,11 @@ program
   .option("--limit <n>", "Max works to return (max 25)", "10")
   .action(async (phrase: string, cmdOpts: { limit: string }) => {
     const globals = program.opts<GlobalOptions>();
-    const ctx = buildDownloadContext(globals, false);
+    const ctx = await resolveSnapshot(globals);
     const dbPath = await ensureFtsSqlite(ctx);
     const limit = parseIntOpt(cmdOpts.limit, "limit");
     const matches = await searchQuotesSqlite(dbPath, phrase, limit);
+    await activateSnapshot(ctx);
 
     if (globals.json) {
       process.stdout.write(`${JSON.stringify(matches, null, 2)}\n`);
@@ -233,7 +217,7 @@ program
   .option("-o, --output <file>", "Write output to file path instead of stdout")
   .action(async (idOrPath: string, cmdOpts: { output?: string }) => {
     const globals = program.opts<GlobalOptions>();
-    const ctx = buildDownloadContext(globals, false);
+    const ctx = await resolveSnapshot(globals);
     const catalogPath = await ensureCatalogParquet(ctx);
     const entry = await findCatalogEntry(catalogPath, idOrPath);
 
@@ -242,6 +226,7 @@ program
     }
 
     const fetched = await fetchSubtitleByEntry(entry, ctx);
+    await activateSnapshot(ctx);
     const payload = fetched.isBinary
       ? fetched.binaryBytes
       : fetched.textContent;
@@ -298,13 +283,17 @@ program
   .action(
     async (cmdOpts: { catalog: boolean; fts: boolean; status: boolean }) => {
       const globals = program.opts<GlobalOptions>();
-      const cacheDir = resolveCacheDir(globals.cacheDir);
+      const ctx = await resolveSnapshot(
+        globals,
+        cmdOpts.catalog || cmdOpts.fts ? "refresh" : "inspect",
+      );
 
       if (cmdOpts.status || (!cmdOpts.catalog && !cmdOpts.fts)) {
-        const status = await getCacheStatus(cacheDir);
+        const status = await getSnapshotStatus(ctx);
         if (globals.json) {
           process.stdout.write(`${JSON.stringify(status, null, 2)}\n`);
         } else {
+          process.stdout.write(`Source: ${JSON.stringify(status.source)}\n`);
           process.stdout.write(`Cache dir: ${status.cacheDir}\n`);
           if (status.files.length === 0) {
             process.stdout.write("  (empty)\n");
@@ -322,7 +311,6 @@ program
         }
       }
 
-      const ctx = buildDownloadContext(globals, true);
       const pulled: string[] = [];
       if (cmdOpts.catalog) {
         pulled.push(await ensureCatalogParquet(ctx));
@@ -330,6 +318,7 @@ program
       if (cmdOpts.fts) {
         pulled.push(await ensureFtsSqlite(ctx));
       }
+      await activateSnapshot(ctx);
 
       if (globals.json) {
         process.stdout.write(`${JSON.stringify({ pulled }, null, 2)}\n`);
@@ -354,8 +343,8 @@ program
   )
   .action(async (cmdOpts: { catalog: boolean; fts: boolean }) => {
     const globals = program.opts<GlobalOptions>();
-    const cacheDir = resolveCacheDir(globals.cacheDir);
-    const res = await cleanCache(cacheDir, {
+    const ctx = await resolveSnapshot(globals, "inspect");
+    const res = await cleanSnapshot(ctx, {
       catalogOnly: cmdOpts.catalog,
       ftsOnly: cmdOpts.fts,
       yes: globals.yes,
