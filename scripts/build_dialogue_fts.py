@@ -289,13 +289,19 @@ def select_variant(
         (m.span_seconds for m in usable if m.usable_cues * 4 >= max_cues), default=0
     )
     baseline = longest
-    # Combined broadcasts can run for several episodes. Require two thirds
-    # within 10% of the median before treating a double-length cut as atypical.
-    # Include normal tracks with fewer cues than a concatenated broadcast.
-    if group[0].episode is not None and len(usable) >= 3:
+    # Combined broadcasts can run for several episodes. Require a majority
+    # within 10% of the median and two regular tracks per double-length cut.
+    # A narrow vote by several copies of a clip must not demote the full tracks.
+    episodic = group[0].episode is not None
+    if episodic and len(usable) >= 3:
         typical = median(m.span_seconds for m in usable)
         matching = sum(abs(m.span_seconds - typical) <= typical * 0.1 for m in usable)
-        if baseline > 2 * typical and matching * 3 >= 2 * len(usable):
+        extended = sum(m.span_seconds > 2 * typical for m in usable)
+        if (
+            baseline > 2 * typical
+            and matching * 2 > len(usable)
+            and matching >= 2 * extended
+        ):
             baseline = typical
     grades = []
     for row, m in zip(group, metrics, strict=True):
@@ -304,7 +310,12 @@ def select_variant(
         elif row.incomplete:
             grade = 1
         elif m.span_seconds is not None and m.span_seconds * 2 < baseline:
-            grade = 2
+            # An episode with a comparable cue count may simply have a much
+            # longer alternate recording. Require enough cues to check gaps.
+            comparable = (
+                episodic and m.usable_cues >= 3 and m.usable_cues * 2 >= max_cues
+            )
+            grade = 3 if comparable else 2
         else:
             grade = 3
         grades.append(grade)

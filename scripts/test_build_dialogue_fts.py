@@ -262,6 +262,20 @@ class DialogueIndexTest(unittest.TestCase):
         rows = [replace(row, episode=4) for row in rows]
         self.assertEqual(rank_groups(rows, self.root), [rows[3]])
 
+    def test_dense_episode_survives_one_long_sparse_recording(self):
+        def recording(minutes):
+            return "\n\n".join(
+                f"{i}\n00:{m:02d}:01,000 --> 00:{m:02d}:03,000\nLine {i}"
+                for i, m in enumerate(minutes, 1)
+            )
+
+        normal = self.subtitle("comedy", "episode.srt", recording([0, 5, 12, 21]))
+        long = self.subtitle(
+            "comedy", "broadcast.srt", recording([0, 11, 20, 31, 40, 50, 59]), "en"
+        )
+        rows = [replace(r, episode=1) for r in (normal, long)]
+        self.assertEqual(rank_groups(rows, self.root), [rows[0]])
+
     def test_same_year_same_slug_remakes_have_distinct_documents(self):
         rows = [
             self.subtitle(
