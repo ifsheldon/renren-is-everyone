@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build && bun build src/lib/search-worker.ts --target=bun --outfile .next/search-worker.js",
     "start": "next start",
     "start-serving": "next start --port 3006",
     "lint": "biome check",

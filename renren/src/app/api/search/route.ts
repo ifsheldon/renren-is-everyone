@@ -35,7 +35,7 @@ function parseOptionalInt(
 /**
  * GET /api/search
  * Supports `mode=meta|quote|all` with Cloudflare CDN L1 cache headers,
- * per-`CF-Connecting-IP` tiered rate limiting, and FTS5 concurrency gating.
+ * per-client tiered rate limiting, and FTS5 concurrency gating.
  */
 export async function GET(request: Request): Promise<NextResponse> {
   const url = new URL(request.url);
@@ -79,7 +79,7 @@ export async function GET(request: Request): Promise<NextResponse> {
     modeParam === "quote" || (modeParam === "all" && [...q.trim()].length >= 3);
   const needsMeta = modeParam === "meta" || modeParam === "all";
 
-  // Tiered per-IP rate limiting using CF-Connecting-IP behind cloudflared
+  // Only an explicitly trusted proxy can supply a client address.
   const clientIp = getClientIp(request.headers);
   const rateBucket = needsQuote ? "quote" : "meta";
   const rl = checkRateLimit(clientIp, rateBucket);
@@ -111,7 +111,9 @@ export async function GET(request: Request): Promise<NextResponse> {
   }
 
   try {
-    const [meta, quotes] = await Promise.all([
+    // Hold the quote slot until its worker settles, including when a sibling
+    // query fails or the caller disconnects while SQLite is still running.
+    const [meta, quotes] = await Promise.allSettled([
       needsMeta
         ? searchMetadata({
             q,
@@ -126,13 +128,15 @@ export async function GET(request: Request): Promise<NextResponse> {
         : Promise.resolve([]),
       needsQuote ? searchQuotes(q, limit) : Promise.resolve([]),
     ]);
+    if (meta.status === "rejected") throw meta.reason;
+    if (quotes.status === "rejected") throw quotes.reason;
 
     return NextResponse.json(
       {
         mode: modeParam,
         query: q,
-        meta,
-        quotes,
+        meta: meta.value,
+        quotes: quotes.value,
       },
       {
         status: 200,
@@ -151,7 +155,10 @@ export async function GET(request: Request): Promise<NextResponse> {
     if (err instanceof SearchIndexUnavailableError) {
       return NextResponse.json(
         { error: err.message },
-        { status: 503, headers: { "Cache-Control": "no-store" } },
+        {
+          status: 503,
+          headers: { "Cache-Control": "no-store", "Retry-After": "2" },
+        },
       );
     }
     console.error("Search API error:", err);

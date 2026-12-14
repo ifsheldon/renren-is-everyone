@@ -112,5 +112,11 @@ Accepted notifications receive an empty HTTP 202.
 Each process permits 30 metadata requests, 10 requests including quote search and 30 MCP requests per IP per minute.
 Excess requests return 429 and a `Retry-After` header.
 HTTP and MCP share four quote-search slots, with 503 and a two-second retry when full.
+Two Bun workers run uncached SQLite searches with at most twelve more jobs queued.
+Concurrent identical queries share a job.
+Each request retains its quote slot until its SQLite work settles, including after a disconnect.
+Replacing the SQLite file retires the pool and invalidates cached searches.
+The production build bundles the worker at `.next/search-worker.js`.
+Run `SUBTITLE_DB_PATH="$STAGE/dialogue_fts.sqlite" bun scripts/benchmark_search.ts` from the repository root to compare response times, timer delays and result IDs with and without workers.
 Successful HTTP searches allow one hour of browser caching and one day of shared caching.
 MCP responses use `no-store`.
