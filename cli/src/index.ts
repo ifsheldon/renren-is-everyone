@@ -1,0 +1,390 @@
+#!/usr/bin/env node
+import { constants } from "node:fs";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { Command } from "commander";
+import {
+  cleanCache,
+  formatBytes,
+  getCacheStatus,
+  resolveCacheDir,
+} from "./cache.js";
+import {
+  fetchSubtitleByEntry,
+  findCatalogEntry,
+  searchCatalogParquet,
+} from "./catalog.js";
+import {
+  DEFAULT_HF_REPO,
+  DEFAULT_HF_REVISION,
+  type DownloadContext,
+  ensureCatalogParquet,
+  ensureFtsSqlite,
+} from "./download.js";
+import { searchQuotesSqlite } from "./fts.js";
+
+interface GlobalOptions {
+  repo: string;
+  revision: string;
+  cacheDir?: string;
+  yes: boolean;
+  allowDownload: boolean;
+  offline: boolean;
+  json: boolean;
+  refresh?: boolean;
+}
+
+function buildDownloadContext(
+  opts: GlobalOptions,
+  refresh = false,
+): DownloadContext {
+  return {
+    repo: opts.repo,
+    revision: opts.revision,
+    cacheDir: resolveCacheDir(opts.cacheDir),
+    yes: opts.yes || opts.allowDownload,
+    offline: opts.offline,
+    refresh,
+  };
+}
+
+function parseIntOpt(value: string, name: string): number {
+  const parsed = Number(value);
+  if (
+    !/^\d+$/.test(value) ||
+    !Number.isSafeInteger(parsed) ||
+    (name === "limit" && parsed === 0)
+  ) {
+    throw new Error(`Invalid integer for --${name}: ${value}`);
+  }
+  return parsed;
+}
+
+const program = new Command();
+
+program
+  .name("renren-sub-search")
+  .description(
+    "Search & fetch RenRen is Everyone subtitles from Hugging Face Parquet/FTS5 indexes",
+  )
+  .version("0.1.0")
+  .option("--repo <owner/name>", "Hugging Face dataset repo", DEFAULT_HF_REPO)
+  .option(
+    "--revision <rev>",
+    "Hugging Face git revision (defaults to main)",
+    DEFAULT_HF_REVISION,
+  )
+  .option(
+    "--cache-dir <path>",
+    "Override cache directory (default folder name: renren-sub-search)",
+  )
+  .option(
+    "-y, --yes",
+    "Explicitly allow remote downloads or cache deletion without interactive prompt",
+    false,
+  )
+  .option(
+    "--allow-download",
+    "Allow remote downloads without prompting, excluding cache cleanup",
+    false,
+  )
+  .option(
+    "--offline",
+    "Never perform network requests; use local renren-sub-search cache only",
+    false,
+  )
+  .option("--json", "Output machine-readable JSON", false);
+
+program
+  .command("search")
+  .description(
+    "Search subtitle metadata catalog by title, season/episode, or language",
+  )
+  .argument(
+    "[query]",
+    "Movie/show title or keywords (Chinese Simplified/Traditional or English)",
+  )
+  .option(
+    "--category <cat>",
+    "Filter category (tv, movies, animation, documentaries, variety, courses, other)",
+  )
+  .option("--year <year>", "Filter release/premiere year")
+  .option("--season <season>", "Filter season number")
+  .option("--episode <episode>", "Filter episode number")
+  .option("--lang <lang>", "Filter language tag (e.g. zh, en, zh-en, de, fr)")
+  .option("--script <script>", "Filter Chinese script (chs, cht, both, none)")
+  .option("--tmdb-id <id>", "Filter TMDB numeric ID")
+  .option("--limit <n>", "Max results to return", "20")
+  .option("--refresh", "Force refresh cached catalog.parquet", false)
+  .action(
+    async (
+      query: string | undefined,
+      cmdOpts: {
+        category?: string;
+        year?: string;
+        season?: string;
+        episode?: string;
+        lang?: string;
+        script?: string;
+        tmdbId?: string;
+        limit: string;
+        refresh: boolean;
+      },
+    ) => {
+      const globals = program.opts<GlobalOptions>();
+      const ctx = buildDownloadContext(globals, cmdOpts.refresh);
+      const catalogPath = await ensureCatalogParquet(ctx);
+      const limit = Math.min(
+        Math.max(parseIntOpt(cmdOpts.limit, "limit"), 1),
+        100,
+      );
+
+      const results = await searchCatalogParquet(catalogPath, {
+        query,
+        category: cmdOpts.category,
+        year: cmdOpts.year ? parseIntOpt(cmdOpts.year, "year") : undefined,
+        season: cmdOpts.season
+          ? parseIntOpt(cmdOpts.season, "season")
+          : undefined,
+        episode: cmdOpts.episode
+          ? parseIntOpt(cmdOpts.episode, "episode")
+          : undefined,
+        lang: cmdOpts.lang,
+        script: cmdOpts.script,
+        tmdbId: cmdOpts.tmdbId
+          ? parseIntOpt(cmdOpts.tmdbId, "tmdb-id")
+          : undefined,
+        limit,
+      });
+
+      if (globals.json) {
+        process.stdout.write(`${JSON.stringify(results, null, 2)}\n`);
+        return;
+      }
+
+      if (results.length === 0) {
+        process.stdout.write("No matching subtitles found.\n");
+        return;
+      }
+
+      for (const r of results) {
+        const se =
+          r.season !== null || r.episode !== null
+            ? ` S${String(r.season ?? 0).padStart(2, "0")}${r.episode !== null ? `E${String(r.episode).padStart(2, "0")}` : ""}`
+            : "";
+        const title = r.title_zh ? `${r.title_zh} (${r.title_en})` : r.title_en;
+        process.stdout.write(
+          `[${r.id}] ${r.category} | ${title}${se} | ${r.lang}/${r.zh_script} ${r.ext} (${formatBytes(r.size_bytes)})\n  path: ${r.path}\n`,
+        );
+      }
+    },
+  );
+
+program
+  .command("quote")
+  .description(
+    "Search dialogue lines across the deduplicated subtitle FTS5 index",
+  )
+  .argument("<phrase>", "Dialogue quote or phrase to search")
+  .option("--limit <n>", "Max works to return (max 25)", "10")
+  .action(async (phrase: string, cmdOpts: { limit: string }) => {
+    const globals = program.opts<GlobalOptions>();
+    const ctx = buildDownloadContext(globals, false);
+    const dbPath = await ensureFtsSqlite(ctx);
+    const limit = parseIntOpt(cmdOpts.limit, "limit");
+    const matches = await searchQuotesSqlite(dbPath, phrase, limit);
+
+    if (globals.json) {
+      process.stdout.write(`${JSON.stringify(matches, null, 2)}\n`);
+      return;
+    }
+
+    if (matches.length === 0) {
+      process.stdout.write("No matching dialogue quotes found.\n");
+      return;
+    }
+
+    for (const m of matches) {
+      const se =
+        m.season !== null || m.episode !== null
+          ? ` S${String(m.season ?? 0).padStart(2, "0")}${m.episode !== null ? `E${String(m.episode).padStart(2, "0")}` : ""}`
+          : "";
+      const title = m.title_zh ? `${m.title_zh} (${m.title_en})` : m.title_en;
+      process.stdout.write(
+        `${m.category} | ${title}${se}${m.year ? ` [${m.year}]` : ""}\n  quote: ${m.snippet}\n`,
+      );
+      for (const f of m.files.slice(0, 3)) {
+        process.stdout.write(
+          `  -> [${f.id}] ${f.lang}/${f.zh_script} ${f.ext} (${f.line_count} lines) | ${f.path}\n`,
+        );
+      }
+    }
+  });
+
+program
+  .command("fetch")
+  .description(
+    "Fetch a single subtitle file by catalog id, sha256 prefix, or path",
+  )
+  .argument(
+    "<idOrPath>",
+    "Catalog id, sha256 prefix (>=8 chars), or relative path",
+  )
+  .option("-o, --output <file>", "Write output to file path instead of stdout")
+  .action(async (idOrPath: string, cmdOpts: { output?: string }) => {
+    const globals = program.opts<GlobalOptions>();
+    const ctx = buildDownloadContext(globals, false);
+    const catalogPath = await ensureCatalogParquet(ctx);
+    const entry = await findCatalogEntry(catalogPath, idOrPath);
+
+    if (!entry) {
+      throw new Error(`Subtitle entry not found in catalog: ${idOrPath}`);
+    }
+
+    const fetched = await fetchSubtitleByEntry(entry, ctx);
+    const payload = fetched.isBinary
+      ? fetched.binaryBytes
+      : fetched.textContent;
+    if (cmdOpts.output) {
+      const outPath = path.resolve(cmdOpts.output);
+      await fs.mkdir(path.dirname(outPath), { recursive: true });
+      await fs.writeFile(outPath, payload, {
+        flag:
+          constants.O_WRONLY |
+          constants.O_CREAT |
+          constants.O_TRUNC |
+          constants.O_NOFOLLOW,
+      });
+      if (globals.json) {
+        process.stdout.write(
+          `${JSON.stringify({ id: entry.id, path: entry.path, output: outPath }, null, 2)}\n`,
+        );
+      } else {
+        process.stderr.write(`Saved ${entry.path} -> ${outPath}\n`);
+      }
+      return;
+    }
+
+    if (globals.json) {
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            entry,
+            is_binary: fetched.isBinary,
+            content: fetched.textContent,
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      return;
+    }
+
+    process.stdout.write(payload);
+  });
+
+program
+  .command("pull")
+  .description(
+    "Explicitly inspect or pre-download indexes into the renren-sub-search cache",
+  )
+  .option("--catalog", "Download or refresh catalog.parquet", false)
+  .option("--fts", "Download and decompress dialogue_fts.sqlite.zst", false)
+  .option(
+    "--status",
+    "Show local renren-sub-search cache path and file sizes",
+    false,
+  )
+  .action(
+    async (cmdOpts: { catalog: boolean; fts: boolean; status: boolean }) => {
+      const globals = program.opts<GlobalOptions>();
+      const cacheDir = resolveCacheDir(globals.cacheDir);
+
+      if (cmdOpts.status || (!cmdOpts.catalog && !cmdOpts.fts)) {
+        const status = await getCacheStatus(cacheDir);
+        if (globals.json) {
+          process.stdout.write(`${JSON.stringify(status, null, 2)}\n`);
+        } else {
+          process.stdout.write(`Cache dir: ${status.cacheDir}\n`);
+          if (status.files.length === 0) {
+            process.stdout.write("  (empty)\n");
+          } else {
+            for (const f of status.files) {
+              process.stdout.write(
+                `  - ${f.name}: ${formatBytes(f.sizeBytes)}\n`,
+              );
+            }
+            process.stdout.write(`Total: ${formatBytes(status.totalBytes)}\n`);
+          }
+        }
+        if (!cmdOpts.catalog && !cmdOpts.fts) {
+          return;
+        }
+      }
+
+      const ctx = buildDownloadContext(globals, true);
+      const pulled: string[] = [];
+      if (cmdOpts.catalog) {
+        pulled.push(await ensureCatalogParquet(ctx));
+      }
+      if (cmdOpts.fts) {
+        pulled.push(await ensureFtsSqlite(ctx));
+      }
+
+      if (globals.json) {
+        process.stdout.write(`${JSON.stringify({ pulled }, null, 2)}\n`);
+      } else {
+        for (const p of pulled) {
+          process.stdout.write(`Ready: ${p}\n`);
+        }
+      }
+    },
+  );
+
+program
+  .command("clean")
+  .description(
+    "Delete cached index files in the renren-sub-search cache directory",
+  )
+  .option("--catalog", "Only delete catalog.parquet", false)
+  .option(
+    "--fts",
+    "Only delete the cached FTS index and its download files",
+    false,
+  )
+  .action(async (cmdOpts: { catalog: boolean; fts: boolean }) => {
+    const globals = program.opts<GlobalOptions>();
+    const cacheDir = resolveCacheDir(globals.cacheDir);
+    const res = await cleanCache(cacheDir, {
+      catalogOnly: cmdOpts.catalog,
+      ftsOnly: cmdOpts.fts,
+      yes: globals.yes,
+    });
+
+    if (globals.json) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      return;
+    }
+
+    if (res.cancelled) {
+      process.stdout.write("Cache cleanup cancelled.\n");
+      return;
+    }
+
+    if (res.removedFiles.length === 0) {
+      process.stdout.write(
+        `No matching cache files found in ${res.cacheDir}\n`,
+      );
+      return;
+    }
+
+    process.stdout.write(
+      `Removed ${res.removedFiles.length} file(s), freed ${formatBytes(res.freedBytes)} from ${res.cacheDir}${res.removedDir ? " (removed empty directory)" : ""}.\n`,
+    );
+  });
+
+program.parseAsync(process.argv).catch((err: unknown) => {
+  const message = err instanceof Error ? err.message : String(err);
+  process.stderr.write(`Error: ${message}\n`);
+  process.exitCode = 1;
+});

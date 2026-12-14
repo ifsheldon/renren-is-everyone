@@ -1,0 +1,167 @@
+import { Database } from "bun:sqlite";
+import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { zstdCompressSync } from "node:zlib";
+import {
+  CATALOG_FILENAME,
+  cleanCache,
+  FTS_FILENAME,
+  FTS_ZST_FILENAME,
+  getCacheStatus,
+} from "./cache.js";
+import {
+  DEFAULT_HF_REPO,
+  DEFAULT_HF_REVISION,
+  type DownloadContext,
+  ensureCatalogParquet,
+  ensureFtsSqlite,
+} from "./download.js";
+
+async function withCache(run: (ctx: DownloadContext) => Promise<void>) {
+  const cacheDir = await fs.mkdtemp(path.join(process.cwd(), ".cache-test-"));
+  const originalFetch = globalThis.fetch;
+  try {
+    await run({
+      repo: DEFAULT_HF_REPO,
+      revision: DEFAULT_HF_REVISION,
+      cacheDir,
+      yes: true,
+      offline: true,
+      refresh: false,
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    await fs.rm(cacheDir, { recursive: true, force: true });
+  }
+}
+
+const cleanAll = { catalogOnly: false, ftsOnly: false, yes: true };
+
+async function sqliteFixture(cacheDir: string) {
+  const file = path.join(cacheDir, "fixture.sqlite");
+  const db = new Database(file);
+  try {
+    db.exec("CREATE TABLE sample AS SELECT randomblob(524288) AS data");
+  } finally {
+    db.close();
+  }
+  return fs.readFile(file);
+}
+
+test("clean preserves unrelated files in an explicit cache directory", async () => {
+  await withCache(async ({ cacheDir }) => {
+    const unrelated = [
+      "README.md",
+      "catalog.parquet.bak",
+      "dialogue_fts.sqlite.old",
+    ];
+    for (const filename of [...unrelated, CATALOG_FILENAME, FTS_FILENAME]) {
+      await fs.writeFile(path.join(cacheDir, filename), filename);
+    }
+    const status = await getCacheStatus(cacheDir);
+    expect(status.files.map((f) => f.name)).toEqual([
+      CATALOG_FILENAME,
+      FTS_FILENAME,
+    ]);
+    await cleanCache(cacheDir, { ...cleanAll, ftsOnly: true });
+    expect((await fs.readdir(cacheDir)).sort()).toEqual(
+      [...unrelated, CATALOG_FILENAME].sort(),
+    );
+    const result = await cleanCache(cacheDir, cleanAll);
+    expect(result.removedDir).toBe(false);
+    expect((await fs.readdir(cacheDir)).sort()).toEqual(unrelated.sort());
+  });
+});
+
+test("--allow-download alone cannot authorize noninteractive cleanup", async () => {
+  await withCache(async ({ cacheDir }) => {
+    const file = path.join(cacheDir, CATALOG_FILENAME);
+    await fs.writeFile(file, "catalog");
+    const result = spawnSync(
+      process.execPath,
+      [
+        path.join(import.meta.dirname, "index.ts"),
+        "clean",
+        "--allow-download",
+        "--cache-dir",
+        cacheDir,
+      ],
+      { stdio: "pipe", encoding: "utf8" },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("non-interactive");
+    expect(await fs.readFile(file, "utf8")).toBe("catalog");
+  });
+});
+
+test("cache operations refuse symlink roots and indexes", async () => {
+  await withCache(async (ctx) => {
+    const link = path.join(ctx.cacheDir, "link");
+    const catalog = path.join(ctx.cacheDir, CATALOG_FILENAME);
+    await fs.writeFile(catalog, "catalog");
+    await fs.symlink(ctx.cacheDir, link, "dir");
+    await fs.symlink(catalog, path.join(ctx.cacheDir, FTS_FILENAME));
+    await expect(cleanCache(link, cleanAll)).rejects.toThrow(/symlink/i);
+    await expect(
+      ensureCatalogParquet({ ...ctx, cacheDir: link }),
+    ).rejects.toThrow(/symlink/i);
+    await expect(ensureFtsSqlite(ctx)).rejects.toThrow(/symlink/i);
+    expect(await fs.readFile(catalog, "utf8")).toBe("catalog");
+  });
+});
+
+test("concurrent pulls decompress independently and preserve an existing archive and stale temporary link", async () => {
+  await withCache(async (ctx) => {
+    const archive = path.join(ctx.cacheDir, FTS_ZST_FILENAME);
+    const index = path.join(ctx.cacheDir, FTS_FILENAME);
+    await fs.writeFile(archive, "original");
+    await fs.symlink(archive, `${index}.part`);
+    const raw = await sqliteFixture(ctx.cacheDir);
+    const compressed = zstdCompressSync(raw);
+    globalThis.fetch = async (_, init) =>
+      new Response(init?.method === "HEAD" ? null : new Uint8Array(compressed));
+    await Promise.all(
+      [1, 2].map(() =>
+        ensureFtsSqlite({ ...ctx, offline: false, refresh: true }),
+      ),
+    );
+    expect((await fs.readFile(index)).equals(raw)).toBe(true);
+    expect(await fs.readFile(archive, "utf8")).toBe("original");
+    expect(await fs.readlink(`${index}.part`)).toBe(archive);
+    expect(await ensureFtsSqlite(ctx)).toBe(index);
+  });
+});
+
+test("a failed refresh keeps the existing index and removes only its own partial download", async () => {
+  await withCache(async (ctx) => {
+    const index = path.join(ctx.cacheDir, FTS_FILENAME);
+    await fs.writeFile(index, "valid cache");
+    globalThis.fetch = async () => new Response("invalid zstd data");
+    await expect(
+      ensureFtsSqlite({ ...ctx, offline: false, refresh: true }),
+    ).rejects.toThrow();
+    expect(await fs.readdir(ctx.cacheDir)).toEqual([FTS_FILENAME]);
+    expect(await fs.readFile(index, "utf8")).toBe("valid cache");
+  });
+});
+
+test("truncated index payloads cannot replace previous caches", async () => {
+  await withCache(async (ctx) => {
+    const refresh = { ...ctx, offline: false, refresh: true };
+    const sqlite = path.join(ctx.cacheDir, FTS_FILENAME);
+    const catalog = path.join(ctx.cacheDir, CATALOG_FILENAME);
+    const raw = await sqliteFixture(ctx.cacheDir);
+    await fs.writeFile(sqlite, raw);
+    await fs.writeFile(catalog, "original");
+    const short = zstdCompressSync(raw.subarray(0, -256));
+    globalThis.fetch = async () => new Response(new Uint8Array(short));
+    await expect(ensureFtsSqlite(refresh)).rejects.toThrow();
+    expect((await fs.readFile(sqlite)).equals(raw)).toBe(true);
+
+    globalThis.fetch = async () => new Response("PAR1 missing footer");
+    await expect(ensureCatalogParquet(refresh)).rejects.toThrow();
+    expect(await fs.readFile(catalog, "utf8")).toBe("original");
+  });
+});

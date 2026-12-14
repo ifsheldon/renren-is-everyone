@@ -1,0 +1,56 @@
+# renren-sub-search
+
+Search the Ren Ren is Everyone subtitle archive by title, season, language or dialogue.
+The public dataset and package release are pending.
+The examples below use the local snapshot exclusively.
+
+## Build and search
+
+Run from the repository root with Bun installed.
+The built CLI also supports Node.js 22.15 through 22.x, or Node.js 24 and later.
+
+```bash
+(cd cli && bun install --frozen-lockfile && bun run build)
+export RENREN_SUB_SEARCH_CACHE="$PWD/data"
+bun cli/dist/index.js --offline pull --status
+bun cli/dist/index.js --offline --json search "絕命毒師" --season 3 --episode 1 --limit 3
+bun cli/dist/index.js --offline search "Top Gear India Special" --limit 1
+bun cli/dist/index.js --offline quote "凜冬將至" --limit 5
+bun cli/dist/index.js --offline fetch 522700513c1ca6a8 -o india-special.ass
+```
+
+- `search` reads `catalog.parquet` and supports `--category`, `--year`, `--season`, `--episode`, `--lang`, `--script`, `--tmdb-id` and `--limit`.
+  Use `--lang zh-en` for bilingual Chinese and English or `--script chs` for Simplified Chinese.
+- `quote` reads `dialogue_fts.sqlite` and returns ranked matches with snippets and file variants.
+  Queries of at least three characters use FTS5 trigrams.
+  Shorter phrases require a slower scan.
+  The default limit is 10 and the maximum is 25.
+- `fetch` accepts a file ID, a unique SHA-256 prefix or an exact archive path.
+  Offline retrieval needs the matching `data/*.parquet` shard under the cache directory.
+  The CLI checks the selected row and its SHA-256 digest before returning the original bytes.
+  Use `-o` to save binary subtitles.
+  An existing regular output file will be overwritten.
+  JSON output includes metadata and text, with null content for binary files.
+
+## Cache and network access
+
+`--cache-dir` overrides `RENREN_SUB_SEARCH_CACHE` and the platform cache directory named `renren-sub-search`.
+`--offline` prevents all network requests.
+Keep each dataset revision in a separate cache directory.
+The remote defaults are `--repo renren-archive/renren-subtitles --revision main`.
+The CLI can refresh a catalog after 24 hours and reuses the SQLite database until explicitly refreshed.
+
+With an available remote dataset, `pull --catalog` fetches the metadata index and `pull --fts` streams and decompresses the dialogue database.
+Allow space for the expanded database and any existing copy during refresh.
+A remote `fetch` reads the Parquet footer and the selected row group with HTTP Range requests.
+The size depends on the shard and binary groups can be much larger than text groups.
+
+Interactive downloads and cache deletion require confirmation.
+Use `--allow-download` to authorize downloads in a non-interactive process.
+`--yes` also authorizes deletion with `clean`.
+Use `pull --status` to inspect the selected cache before running `clean --catalog` or `clean --fts`.
+Avoid cleanup in a directory used by a running server.
+
+## Verification
+
+Run `bun run lint`, `bun run typecheck`, `bun test` and `bun run build` in `cli/`.

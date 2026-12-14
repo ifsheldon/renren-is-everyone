@@ -1,0 +1,34 @@
+{
+  "name": "renren-sub-search",
+  "version": "0.1.0",
+  "description": "Search and fetch subtitles from the RenRen is Everyone Hugging Face Parquet & FTS5 dataset.",
+  "type": "module",
+  "bin": {
+    "renren-sub-search": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "SKILL.md",
+    "README.md"
+  ],
+  "engines": {
+    "node": "^22.15.0 || >=24.0.0"
+  },
+  "scripts": {
+    "build": "bun build src/index.ts --outfile dist/index.js --target node --format esm --packages external",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check",
+    "format": "biome format --write"
+  },
+  "dependencies": {
+    "commander": "^15.1.0",
+    "hyparquet": "^1.35.1",
+    "hyparquet-compressors": "^1.1.5"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2"
+  }
+}
