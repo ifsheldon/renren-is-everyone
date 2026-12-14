@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import type { FileEntry } from "@/lib/files";
 import { isValidCategory } from "@/lib/gallery-types";
 import {
+  buildFileUrl,
   detectSubtitleLanguage,
   encodePathSegments,
   isLetterBucketList,
@@ -345,7 +346,7 @@ export function FileExplorer({ files, currentPath = "", lang = "en" }: Props) {
               <ul className="divide-y divide-[var(--gallery-border)]/75">
                 {subFiles.map((file) => {
                   const encodedRel = encodePathSegments(file.path);
-                  const readHref = `${baseUrl}/${encodedRel}`;
+                  const readHref = buildFileUrl(file.path, lang);
                   const downloadHref = `/api/download/${encodedRel}`;
                   const langInfo = detectSubtitleLanguage(file.name);
                   const dotIndex = file.name.lastIndexOf(".");
@@ -360,7 +361,7 @@ export function FileExplorer({ files, currentPath = "", lang = "en" }: Props) {
                       key={file.path}
                       className="flex flex-col gap-2.5 px-4 py-3 transition-colors hover:bg-[var(--gallery-bg-surface)]/45 sm:flex-row sm:items-center sm:justify-between sm:px-5"
                     >
-                      <Link
+                      <a
                         href={readHref}
                         className="group flex min-w-0 flex-1 items-center gap-3"
                       >
@@ -388,15 +389,17 @@ export function FileExplorer({ files, currentPath = "", lang = "en" }: Props) {
                             </span>
                           </div>
                         </div>
-                      </Link>
+                      </a>
 
                       <div className="flex shrink-0 items-center gap-2 pl-11 sm:pl-0">
-                        <Link
-                          href={readHref}
-                          className="inline-flex items-center gap-1 rounded-full border border-[var(--gallery-border)] bg-[var(--gallery-bg-surface)] px-3 py-1 text-xs font-medium text-[var(--gallery-text-primary)] transition-colors hover:border-[var(--gallery-accent-warm)]/45 hover:text-[var(--gallery-accent-warm)]"
-                        >
-                          {lang === "zh" ? "阅读" : "Read"}
-                        </Link>
+                        {readHref !== downloadHref && (
+                          <Link
+                            href={readHref}
+                            className="inline-flex items-center gap-1 rounded-full border border-[var(--gallery-border)] bg-[var(--gallery-bg-surface)] px-3 py-1 text-xs font-medium text-[var(--gallery-text-primary)] transition-colors hover:border-[var(--gallery-accent-warm)]/45 hover:text-[var(--gallery-accent-warm)]"
+                          >
+                            {lang === "zh" ? "阅读" : "Read"}
+                          </Link>
+                        )}
                         <a
                           href={downloadHref}
                           download={file.name}

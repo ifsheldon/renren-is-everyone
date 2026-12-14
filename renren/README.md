@@ -39,6 +39,8 @@ The optional positive `limit` applies to each result set up to its cap.
 Search uses one representative text per release or episode and keeps at most two matches per series.
 The first file on a quote hit is the indexed subtitle.
 Use the returned `fileUrl` directly for the reader or binary download.
+Directory and gallery links send binary tracks directly to downloads.
+The archive accepts regular ASS, SSA, SRT, SUB, VTT and SUP files and rejects symlink aliases, hidden entries and unsupported extensions.
 Use `/api/download/` followed by the individually URL-encoded path segments to retrieve an original file.
 
 ## MCP

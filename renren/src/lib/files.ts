@@ -1,15 +1,13 @@
-import fsSync from "node:fs";
 import fs from "node:fs/promises";
-import path from "node:path";
 import { LRUCache } from "lru-cache";
-import { isUnsafePathSegment } from "./gallery";
-
-const SUBTITLE_DIR =
-  process.env.SUBTITLE_DIR ??
-  path.join(
-    /*turbopackIgnore: true*/ process.cwd(),
-    "../subtitle-backup-organized",
-  );
+import {
+  isSubtitleName,
+  isUnsafePathSegment,
+  openSubtitle,
+  parseArchivePath,
+  resolveEntry,
+  subtitleRoot,
+} from "./subtitle-path";
 
 export type FileEntry = {
   name: string;
@@ -17,163 +15,69 @@ export type FileEntry = {
   path: string;
 };
 
-/**
- * Safely resolve a relative path within SUBTITLE_DIR without false-positiving on filenames
- * containing consecutive dots (e.g. "Breaking.Bad.S03E01.720p.Bluray.DD.5.1.x....ass").
- */
-async function resolveSafeRelativePath(
-  relativePath: string,
-): Promise<string | null> {
-  const rootDir = path.resolve(SUBTITLE_DIR);
-  if (relativePath === "") {
-    return rootDir;
-  }
-  if (relativePath.includes("\\") || relativePath.includes("\0")) {
-    return null;
-  }
-
-  const segments = relativePath.split("/");
-  if (segments.some((segment) => isUnsafePathSegment(segment))) {
-    return null;
-  }
-
-  const candidate = path.resolve(rootDir, ...segments);
-  if (candidate !== rootDir && !candidate.startsWith(`${rootDir}${path.sep}`)) {
-    return null;
-  }
-
-  try {
-    const realRoot = fsSync.realpathSync(rootDir);
-    const realTarget = await fs.realpath(candidate);
-    if (
-      realTarget !== realRoot &&
-      !realTarget.startsWith(`${realRoot}${path.sep}`)
-    ) {
-      return null;
-    }
-    return realTarget;
-  } catch {
-    return null;
-  }
-}
-
-// Initialize separate LRU Caches for different data types to avoid 'any'
-const dirCache = new LRUCache<string, FileEntry[]>({
-  max: 100, // Store up to 100 directory listings
-  ttl: 1000 * 60 * 60, // 1 hour
-  sizeCalculation: (entries) =>
-    entries.reduce((sum, e) => sum + e.name.length + e.path.length, 0),
-  maxSize: 500 * 1024 * 1024, // Max 500MB
-});
-
+// Validate before consulting the cache. Use the absolute path to isolate mounts.
+const dirCache = new LRUCache<string, FileEntry[]>({ max: 100, ttl: 3600000 });
 const fileCache = new LRUCache<string, string>({
-  max: 200, // Store up to 200 file contents
-  ttl: 1000 * 60 * 60, // 1 hour
-  // Estimate size based on string length (rough approximation)
-  sizeCalculation: (value) => value.length,
-  maxSize: 50 * 1024 * 1024, // Max 50MB total cache size for files
+  max: 200,
+  ttl: 3600000,
+  maxSize: 50 * 1024 * 1024,
+  sizeCalculation: (value) => Math.max(1, Buffer.byteLength(value)),
 });
 
-const isDirCache = new LRUCache<string, boolean>({
-  max: 500, // Store up to 500 path checks
-  ttl: 1000 * 60 * 60, // 1 hour
-  sizeCalculation: (_, key) => key.length,
-  maxSize: 10 * 1024 * 1024, // Max 10MB
-});
+async function lookup(relative: string) {
+  const valid = parseArchivePath(relative.split("/"));
+  return valid ? resolveEntry(valid) : null;
+}
 
 export async function getSubtitleFiles(
   relativePath = "",
 ): Promise<FileEntry[]> {
-  const cacheKey = relativePath;
-  const cached = dirCache.get(cacheKey);
-  if (cached) {
-    return cached;
-  }
-
-  const dirPath = await resolveSafeRelativePath(relativePath);
-  if (!dirPath) {
+  const entry = relativePath ? await lookup(relativePath) : null;
+  if (relativePath && entry?.kind !== "directory") return [];
+  const directory = entry?.absolute ?? subtitleRoot();
+  if (
+    !entry &&
+    !(await fs.lstat(/*turbopackIgnore: true*/ directory)).isDirectory()
+  )
     return [];
-  }
-
-  try {
-    const entries = await fs.readdir(/*turbopackIgnore: true*/ dirPath, {
-      withFileTypes: true,
-    });
-
-    const files = entries
-      .filter(
-        (entry) => !entry.name.startsWith(".") && entry.name !== ".DS_Store",
-      ) // Exclude hidden files and .DS_Store explicitly
-      .map((entry) => ({
-        name: entry.name,
-        isDirectory: entry.isDirectory(),
-        path: relativePath ? `${relativePath}/${entry.name}` : entry.name,
-      }))
-      .sort((a, b) => {
-        // Directories first, then files
-        if (a.isDirectory === b.isDirectory) {
-          return a.name.localeCompare(b.name);
-        }
-        return a.isDirectory ? -1 : 1;
-      });
-
-    dirCache.set(cacheKey, files);
-    return files;
-  } catch (error) {
-    console.error("Error reading directory:", error);
-    return [];
-  }
+  const cached = dirCache.get(directory);
+  if (cached) return cached;
+  const entries = await fs.readdir(/*turbopackIgnore: true*/ directory, {
+    withFileTypes: true,
+  });
+  const files = entries
+    .filter(
+      (item) =>
+        !isUnsafePathSegment(item.name) &&
+        (item.isDirectory() || (item.isFile() && isSubtitleName(item.name))),
+    )
+    .map((item) => ({
+      name: item.name,
+      isDirectory: item.isDirectory(),
+      path: relativePath ? `${relativePath}/${item.name}` : item.name,
+    }))
+    .sort(
+      (a, b) =>
+        Number(b.isDirectory) - Number(a.isDirectory) ||
+        a.name.localeCompare(b.name),
+    );
+  dirCache.set(directory, files);
+  return files;
 }
 
 export async function getFileContent(
   relativePath: string,
 ): Promise<string | null> {
-  const cacheKey = relativePath;
-  const cached = fileCache.get(cacheKey);
-  if (cached) {
-    return cached;
-  }
-
-  const filePath = await resolveSafeRelativePath(relativePath);
-  if (!filePath) {
-    return null;
-  }
-
+  const entry = await lookup(relativePath);
+  if (entry?.kind !== "text") return null;
+  const cached = fileCache.get(entry.absolute);
+  if (cached !== undefined) return cached;
+  const { handle } = await openSubtitle(entry.absolute);
   try {
-    const stats = await fs.stat(/*turbopackIgnore: true*/ filePath);
-    if (stats.isDirectory()) {
-      return null;
-    }
-    const content = await fs.readFile(
-      /*turbopackIgnore: true*/ filePath,
-      "utf-8",
-    );
-    fileCache.set(cacheKey, content);
+    const content = await handle.readFile("utf8");
+    fileCache.set(entry.absolute, content);
     return content;
-  } catch (error) {
-    console.error("Error reading file:", error);
-    return null;
-  }
-}
-
-export async function isDirectory(relativePath: string): Promise<boolean> {
-  const cacheKey = relativePath;
-  const cached = isDirCache.get(cacheKey);
-  if (cached !== undefined) {
-    return cached;
-  }
-
-  const filePath = await resolveSafeRelativePath(relativePath);
-  if (!filePath) {
-    return false;
-  }
-
-  try {
-    const stats = await fs.stat(/*turbopackIgnore: true*/ filePath);
-    const isDir = stats.isDirectory();
-    isDirCache.set(cacheKey, isDir);
-    return isDir;
-  } catch {
-    return false;
+  } finally {
+    await handle.close();
   }
 }

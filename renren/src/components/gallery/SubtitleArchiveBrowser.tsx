@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import type { WorkSubtitleTree } from "@/lib/gallery";
+import { buildFileUrl, encodePathSegments } from "@/lib/subtitle-meta";
 
 type Props = {
   tree: WorkSubtitleTree;
@@ -14,13 +15,6 @@ function formatFileSize(bytes: number): string {
   const kb = bytes / 1024;
   if (kb < 1024) return `${kb.toFixed(1)} KB`;
   return `${(kb / 1024).toFixed(1)} MB`;
-}
-
-function encodeFileSegments(relPath: string): string {
-  return relPath
-    .split("/")
-    .map((segment) => encodeURIComponent(segment))
-    .join("/");
 }
 
 export function SubtitleArchiveBrowser({ tree, lang }: Props) {
@@ -41,7 +35,6 @@ export function SubtitleArchiveBrowser({ tree, lang }: Props) {
   const activeSeason =
     tree.seasons.find((s) => s.seasonKey === activeSeasonKey) ??
     tree.seasons[0];
-  const fileViewBase = lang === "zh" ? "/zh/file" : "/file";
 
   return (
     <div className="space-y-5">
@@ -116,8 +109,8 @@ export function SubtitleArchiveBrowser({ tree, lang }: Props) {
 
             <ul className="divide-y divide-[var(--gallery-border)]/70">
               {episode.files.map((file) => {
-                const encodedRel = encodeFileSegments(file.relPath);
-                const readHref = `${fileViewBase}/${encodedRel}`;
+                const encodedRel = encodePathSegments(file.relPath);
+                const readHref = buildFileUrl(file.relPath, lang);
                 const downloadHref = `/api/download/${encodedRel}`;
                 const isBilingual = file.langCode === "bilingual";
 
@@ -150,24 +143,26 @@ export function SubtitleArchiveBrowser({ tree, lang }: Props) {
                     </div>
 
                     <div className="flex shrink-0 items-center gap-2">
-                      <Link
-                        href={readHref}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--gallery-border)] bg-[var(--gallery-bg-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--gallery-text-primary)] transition-colors hover:border-[var(--gallery-accent-warm)]/50 hover:text-[var(--gallery-accent-warm)]"
-                      >
-                        <svg
-                          xmlns="http://www.w3.org/2000/svg"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth={1.75}
-                          className="h-3.5 w-3.5"
-                          aria-hidden="true"
+                      {readHref !== downloadHref && (
+                        <Link
+                          href={readHref}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--gallery-border)] bg-[var(--gallery-bg-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--gallery-text-primary)] transition-colors hover:border-[var(--gallery-accent-warm)]/50 hover:text-[var(--gallery-accent-warm)]"
                         >
-                          <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
-                          <circle cx="12" cy="12" r="3" />
-                        </svg>
-                        <span>{lang === "zh" ? "在线阅读" : "Read"}</span>
-                      </Link>
+                          <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth={1.75}
+                            className="h-3.5 w-3.5"
+                            aria-hidden="true"
+                          >
+                            <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+                            <circle cx="12" cy="12" r="3" />
+                          </svg>
+                          <span>{lang === "zh" ? "在线阅读" : "Read"}</span>
+                        </Link>
+                      )}
                       <a
                         href={downloadHref}
                         download={file.name}

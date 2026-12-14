@@ -87,3 +87,16 @@ export function isLetterBucketList(names: string[]): boolean {
   }
   return names.every((name) => /^(0-9|[A-Z])$/.test(name));
 }
+
+/** Binary subtitles have no text representation. */
+export function buildFileUrl(
+  relativePath: string,
+  lang: "en" | "zh" = "en",
+): string {
+  const route = /\.sup$/i.test(relativePath)
+    ? "/api/download"
+    : lang === "zh"
+      ? "/zh/file"
+      : "/file";
+  return `${route}/${encodePathSegments(relativePath)}`;
+}

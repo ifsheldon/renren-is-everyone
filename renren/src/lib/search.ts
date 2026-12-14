@@ -1,16 +1,17 @@
 import type { Database, SQLiteParam } from "bun:sqlite";
 import fsSync from "node:fs";
-import fs from "node:fs/promises";
-import path from "node:path";
 import { LRUCache } from "lru-cache";
-import { isUnsafePathSegment, resolveSafeSubtitlePath } from "./gallery";
 import { escapeFts5Phrase, tradToSimp, validateQueryInput } from "./normalize";
-import { encodePathSegments } from "./subtitle-meta";
+import { buildFileUrl } from "./subtitle-meta";
+import {
+  isSubtitleName,
+  isUnsafePathSegment,
+  openSubtitle,
+  parseArchivePath,
+  resolveEntry,
+} from "./subtitle-path";
 
-const DEFAULT_SUBTITLE_DIR = path.join(
-  /*turbopackIgnore: true*/ process.cwd(),
-  "../subtitle-backup-organized",
-);
+export { buildFileUrl } from "./subtitle-meta";
 
 const MAX_META_LIMIT = 20;
 const MAX_QUOTE_LIMIT = 10;
@@ -141,20 +142,8 @@ const queryCache = new LRUCache<string, object>({
 });
 const inFlightQueries = new Map<string, Promise<object>>();
 
-function getSubtitleDir(): string {
-  return process.env.SUBTITLE_DIR ?? DEFAULT_SUBTITLE_DIR;
-}
-
 function getDbPath(): string {
   return process.env.SUBTITLE_DB_PATH ?? "/data/subtitles.sqlite";
-}
-
-/** Binary subtitles can only be downloaded. Text subtitles open in the reader. */
-export function buildFileUrl(relativePath: string): string {
-  const route = relativePath.toLowerCase().endsWith(".sup")
-    ? "/api/download"
-    : "/file";
-  return `${route}/${encodePathSegments(relativePath)}`;
 }
 
 /** Open or reuse the read-only SQLite database singleton alongside file mtime metadata. */
@@ -480,23 +469,11 @@ async function resolvePreviewFile(pathOrId: string) {
     relative = row.path;
   }
 
-  const segments = relative.split("/");
-  if (
-    segments.some(isUnsafePathSegment) ||
-    path.win32.isAbsolute(relative) ||
-    !/\.(?:ass|ssa|srt|sub|vtt|sup)$/i.test(relative)
-  ) {
+  const parsed = parseArchivePath(relative.split("/"));
+  if (!parsed || !isSubtitleName(parsed))
     throw new SearchValidationError("Invalid subtitle path");
-  }
-
-  const root = getSubtitleDir();
-  const absolute = await resolveSafeSubtitlePath(segments, root);
-  if (!absolute) return null;
-  // Reject links even inside the archive: a text alias could point to a .sup file.
-  const realRoot = await fs.realpath(/*turbopackIgnore: true*/ root);
-  if (absolute !== path.join(realRoot, relative)) return null;
-  const stat = await fs.lstat(/*turbopackIgnore: true*/ absolute);
-  return stat.isFile() ? { absolute, relative } : null;
+  const entry = await resolveEntry(parsed);
+  return entry?.kind === "directory" ? null : entry;
 }
 
 /** Count the whole file for pagination, retaining only the requested page. */
@@ -510,10 +487,7 @@ async function readTextPage(
   let usedBytes = 0;
   let truncatedByBytes = false;
   let note: string | undefined;
-  const file = await fs.open(
-    /*turbopackIgnore: true*/ absolute,
-    fsSync.constants.O_RDONLY | fsSync.constants.O_NOFOLLOW,
-  );
+  const { handle: file } = await openSubtitle(absolute);
   try {
     for await (const line of file.readLines({ autoClose: false })) {
       totalLines++;
@@ -566,7 +540,7 @@ export async function readSubtitlePaginated(
   }
   const file = await resolvePreviewFile(pathOrId);
   if (!file) return null;
-  if (file.relative.toLowerCase().endsWith(".sup")) {
+  if (file.kind === "binary") {
     return {
       path: file.relative,
       fileUrl: buildFileUrl(file.relative),
