@@ -288,7 +288,13 @@ class DialogueIndexTest(unittest.TestCase):
             for suffix, text in (("one", "first film"), ("two", "second film"))
         ]
         with closing(sqlite3.connect(":memory:")) as db:
-            populate(db, rows, self.root, "fixture")
+            stream = io.StringIO()
+            with redirect_stdout(stream):
+                populate(db, rows, self.root, "fixture", report=True)
+            reports = [json.loads(line) for line in stream.getvalue().splitlines()]
+            added = [r for r in reports if r["event"] == "release_split"]
+            self.assertEqual([r["new"] for r in added], [rows[0].id])
+            self.assertEqual(added[0]["old"], rows[1].id)
             self.assertEqual(
                 db.execute("SELECT count(DISTINCT work_id) FROM files").fetchone(), (2,)
             )

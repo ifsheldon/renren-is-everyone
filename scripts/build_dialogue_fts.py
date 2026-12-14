@@ -376,6 +376,41 @@ def select_variant(
     return group[selected]
 
 
+def report_release_splits(rows: list[Subtitle], reps: list[Subtitle]) -> None:
+    """Identify extra documents that used to share a title, year and episode."""
+
+    def title_key(row: Subtitle) -> tuple:
+        return row.category, row.slug, *row.work_key[1:]
+
+    previous = {}
+    for row in rows:
+        if row.binary:
+            continue
+        key = title_key(row)
+        prior = previous.get(key)
+        if prior is None or (not row.incomplete, row.preference) > (
+            not prior.incomplete,
+            prior.preference,
+        ):
+            previous[key] = row
+    for rep in reps:
+        prior = previous[title_key(rep)]
+        if prior.release_id != rep.release_id:
+            print(
+                json.dumps(
+                    {
+                        "event": "release_split",
+                        "old": prior.id,
+                        "old_release_id": prior.release_id,
+                        "new": rep.id,
+                        "release_id": rep.release_id,
+                        "reason": "previously grouped under another release",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+
+
 def rank_groups(
     rows: list[Subtitle],
     root: Path,
@@ -424,7 +459,10 @@ def rank_groups(
         show = r.release_key
         rounds[CATEGORY_TIER[r.category], counts[show] // 2].append(r)
         counts[show] += 1
-    return [r for key in sorted(rounds) for r in rounds[key]]
+    ranked = [r for key in sorted(rounds) for r in rounds[key]]
+    if report:
+        report_release_splits(rows, ranked)
+    return ranked
 
 
 INDEX_FORMAT = "renren-dialogue-v2"
