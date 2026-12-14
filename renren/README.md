@@ -18,6 +18,31 @@ A missing database returns HTTP 503 on searches.
 Run `bun run lint`, `bun test` and `bunx tsc --noEmit` to check changes.
 For a local production server run `bun --bun run build` followed by `bun --bun run start`.
 
+## Build a matching gallery
+
+Run the following from the repository root after building the release-aware SQLite index.
+The full site expects `renren/data/gallery-catalog.json` or an explicit `GALLERY_DATA_PATH`.
+The gallery and SQLite snapshot IDs must match.
+
+```bash
+uv run --no-project scripts/build_gallery_catalog.py --offline --db data/dialogue_fts.sqlite --output renren/data/gallery-catalog.json
+```
+
+The offline builder needs no credentials.
+Supply `--metadata-input` with a previous local gallery JSON to reuse matching artwork, aliases and quotes.
+Use a new output path when comparing candidates.
+Release membership, counts, route slugs and seasons always come from the selected SQLite file.
+A fresh offline build uses text covers when artwork is unavailable.
+Use `scripts/build_gallery_pilot.py` with the same options to create a curated development sample.
+Set `GALLERY_DATA_PATH` explicitly to that `gallery-pilot.json` for local development.
+
+For optional online enrichment, supply `TMDB_ACCESS_TOKEN` through the environment and omit `--offline`.
+The builder uses bearer authentication for missing metadata on movie and TV shelves and keeps mixed shelves on matched local metadata when the media type is uncertain.
+It caches successful lookups and confirmed misses under `.search-work/tmdb-cache/details-v2/` by default.
+Override the cache parent with `--cache-dir` and the archive directory with `--root`.
+Authentication failures and exhausted retries abort the build without replacing the previous output.
+Keep local metadata and credentials out of Git.
+
 ## HTTP search
 
 ```bash
@@ -65,7 +90,7 @@ Binary `.sup` files return a download link and no text.
 
 ## Docker and access limits
 
-From the repository root, check that `subtitle-backup-organized/`, `renren/data/gallery-pilot.json` and `data/dialogue_fts.sqlite` exist.
+From the repository root, check that `subtitle-backup-organized/`, `renren/data/gallery-catalog.json` and `data/dialogue_fts.sqlite` exist.
 Run `docker compose config --quiet` to validate configuration.
 When deploying, `docker compose up -d --build` serves the site on port 3006.
 The raw SQLite file is mounted read-only at `/data/subtitles.sqlite`.

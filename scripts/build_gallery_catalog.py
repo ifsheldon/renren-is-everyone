@@ -1,139 +1,29 @@
 #!/usr/bin/env python3
-"""Build the full-archive gallery catalog (~5,749 works) from SQLite + TMDB.
-
-Reads all gallery-eligible works (`tv`, `movies`, `animation`, `documentaries`,
-`variety`, `courses`) from `data/dialogue_fts.sqlite`, reuses curated works &
-quotes from `renren/data/gallery-pilot.json` plus local caches under scratch,
-fetches missing TMDB details behind a strict <= 9.0 RPS global rate limiter
-into a resumable JSONL cache, and writes `renren/data/gallery-catalog.json`.
-"""
+"""Build full or pilot gallery JSON from a release-indexed SQLite snapshot."""
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
-import os
+import re
 import sqlite3
-import sys
-import threading
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from build_gallery_pilot import (
-    CATALOG_PATH,
+from gallery_editorial import (
     COURSE_METADATA,
-    ENV_PATH,
     PINNED_HERO_RELS,
     TMDB_GENRE_EN,
-    load_env,
+    _extract_quote_from_ass,
+    _extract_quote_from_srt,
     parse_year,
+    select_pilot_entries,
 )
+from tmdb_client import Media, TmdbClient, owned_path, write_json
 
-WORKSPACE_ROOT = Path("/home/Maple/code/renren-is-everyone")
-DB_PATH = WORKSPACE_ROOT / "data/dialogue_fts.sqlite"
-PILOT_PATH = WORKSPACE_ROOT / "renren/data/gallery-pilot.json"
-OUTPUT_PATH = WORKSPACE_ROOT / "renren/data/gallery-catalog.json"
-
-TMDB_CACHE_DIR = Path(
-    "/home/Maple/.gemini/antigravity/brain/aa587262-6d52-46aa-b4b1-188ef96aa7c2/scratch/tmdb_cache"
-)
-ZH_TITLES_CACHE = TMDB_CACHE_DIR / "zh_titles.jsonl"
-GALLERY_DETAILS_CACHE = TMDB_CACHE_DIR / "gallery_details.jsonl"
-
-GALLERY_CATEGORIES = ("tv", "movies", "animation", "documentaries", "variety", "courses")
-DEFAULT_RPS = 9.0
-MAX_WORKERS = 6
-
-
-class GlobalRateLimiter:
-    """Thread-safe token-spacing rate limiter capped strictly below 10 RPS."""
-
-    def __init__(self, rps: float = DEFAULT_RPS) -> None:
-        self._interval = 1.0 / max(rps, 0.1)
-        self._lock = threading.Lock()
-        self._next_time = 0.0
-
-    def acquire(self) -> None:
-        with self._lock:
-            now = time.monotonic()
-            if now < self._next_time:
-                sleep_for = self._next_time - now
-                self._next_time += self._interval
-            else:
-                sleep_for = 0.0
-                self._next_time = now + self._interval
-        if sleep_for > 0:
-            time.sleep(sleep_for)
-
-
-class PooledTmdbClient:
-    """Thread-safe rate-limited TMDB v3 detail fetcher."""
-
-    def __init__(
-        self,
-        access_token: str | None,
-        api_key: str | None,
-        rps: float = DEFAULT_RPS,
-    ) -> None:
-        self.access_token = access_token
-        self.api_key = api_key
-        self.limiter = GlobalRateLimiter(rps=rps)
-        self.enabled = bool(access_token or api_key)
-
-    def fetch_compact_detail(
-        self, tmdb_type: str, tmdb_id: int, allow_fallback: bool
-    ) -> tuple[str, dict | None]:
-        """Fetch compact TMDB detail dict. Retries alternate media type on 404 if allowed."""
-        order = [tmdb_type]
-        if allow_fallback:
-            order.append("movie" if tmdb_type == "tv" else "tv")
-
-        for cur_type in order:
-            raw = self._request_detail(cur_type, tmdb_id)
-            if raw is not None:
-                return cur_type, _compact_detail(cur_type, raw)
-        return tmdb_type, None
-
-    def _request_detail(self, tmdb_type: str, tmdb_id: int) -> dict | None:
-        if not self.enabled or tmdb_type not in ("movie", "tv"):
-            return None
-
-        params: dict[str, str] = {
-            "language": "zh-CN",
-            "append_to_response": "translations,external_ids",
-        }
-        headers = {
-            "Accept": "application/json",
-            "User-Agent": "renren-gallery-catalog/1.0",
-        }
-        if self.access_token:
-            headers["Authorization"] = f"Bearer {self.access_token}"
-        elif self.api_key:
-            params["api_key"] = self.api_key
-
-        url = f"https://api.themoviedb.org/3/{tmdb_type}/{tmdb_id}?{urllib.parse.urlencode(params)}"
-        for attempt in range(4):
-            self.limiter.acquire()
-            req = urllib.request.Request(url, headers=headers)
-            try:
-                with urllib.request.urlopen(req, timeout=15) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
-            except urllib.error.HTTPError as err:
-                if err.code == 404:
-                    return None
-                if err.code in (429, 500, 502, 503, 504):
-                    time.sleep(1.5 * (attempt + 1))
-                    continue
-                return None
-            except Exception:
-                time.sleep(1.0 * (attempt + 1))
-        return None
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _compact_detail(tmdb_type: str, detail: dict) -> dict:
@@ -202,176 +92,13 @@ def _compact_detail(tmdb_type: str, detail: dict) -> dict:
     }
 
 
-def derive_folder_rel(category: str, min_path: str) -> str:
-    """Derive work directory relative to SUBTITLE_DIR from a sample file path."""
-    parts = min_path.split("/")
-    if (
-        category in ("tv", "movies")
-        and len(parts) >= 3
-        and (parts[1] == "0-9" or (len(parts[1]) == 1 and parts[1].isalpha()))
-    ):
-        return "/".join(parts[:3])
-    return "/".join(parts[:2])
-
-
-def load_sqlite_works() -> tuple[list[dict], int]:
-    """Read all gallery-eligible works and total subtitle file count from SQLite."""
-    con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
-    try:
-        total_files = int(con.execute("SELECT COUNT(*) FROM files").fetchone()[0])
-        rows = con.execute(
-            """
-            SELECT
-              category,
-              slug,
-              MAX(tmdb_id) AS tmdb_id,
-              MAX(title_en) AS title_en,
-              MAX(title_zh) AS title_zh,
-              MAX(year) AS year,
-              COUNT(*) AS file_count,
-              COUNT(DISTINCT season) AS season_count,
-              MIN(path) AS sample_path
-            FROM files
-            WHERE category IN ('tv', 'movies', 'animation', 'documentaries', 'variety', 'courses')
-            GROUP BY category, slug
-            """
-        ).fetchall()
-    finally:
-        con.close()
-
-    works = []
-    for cat, slug, tmdb_id, title_en, title_zh, year, file_count, season_count, sample_path in rows:
-        works.append(
-            {
-                "category": cat,
-                "slug": slug,
-                "tmdb_id": int(tmdb_id) if tmdb_id is not None else None,
-                "title_en": (title_en or "").strip() or slug.replace("-", " ").title(),
-                "title_zh": (title_zh or "").strip(),
-                "year": int(year) if year is not None else None,
-                "subtitle_count": int(file_count),
-                "season_count": max(int(season_count or 0), 1 if file_count > 0 else 0),
-                "folder_rel": derive_folder_rel(cat, sample_path),
-            }
-        )
-    return works, total_files
-
-
-def load_auxiliary_caches() -> tuple[
-    dict[tuple[str, str], dict],
-    dict[tuple[str, int], dict],
-    dict[str, dict],
-    dict[str, dict],
-]:
-    """Load work_titles_catalog, zh_titles, pilot works, and gallery_details cache."""
-    cat_by_cs: dict[tuple[str, str], dict] = {}
-    if CATALOG_PATH.is_file():
-        raw_cat = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
-        for entry in raw_cat.values():
-            cat_by_cs[(entry["category"], entry["slug"])] = entry
-
-    zh_by_tmdb: dict[tuple[str, int], dict] = {}
-    if ZH_TITLES_CACHE.is_file():
-        with ZH_TITLES_CACHE.open(encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                obj = json.loads(line)
-                ttype = obj.get("tmdb_type")
-                tid = obj.get("tmdb_id")
-                if ttype and tid:
-                    zh_by_tmdb[(ttype, int(tid))] = obj
-
-    pilot_by_rel: dict[str, dict] = {}
-    if PILOT_PATH.is_file():
-        pilot_data = json.loads(PILOT_PATH.read_text(encoding="utf-8"))
-        for w in pilot_data.get("works") or []:
-            if w.get("relPath"):
-                pilot_by_rel[w["relPath"]] = w
-
-    details_cache: dict[str, dict] = {}
-    if GALLERY_DETAILS_CACHE.is_file():
-        with GALLERY_DETAILS_CACHE.open(encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                key = obj.get("cache_key")
-                if key:
-                    details_cache[key] = obj
-
-    return cat_by_cs, zh_by_tmdb, pilot_by_rel, details_cache
-
-
-def resolve_tmdb_target(row: dict, cat_entry: dict | None, pilot: dict | None) -> tuple[str | None, int | None, bool]:
-    """Determine (tmdb_type, tmdb_id, allow_fallback) for a work row."""
-    if row["category"] == "courses":
-        return None, None, False
-    tmdb_id = row["tmdb_id"] or (cat_entry.get("tmdb_id") if cat_entry else None) or (pilot.get("tmdbId") if pilot else None)
-    if not tmdb_id:
-        return None, None, False
-
-    tmdb_type = (
-        (pilot.get("tmdbType") if pilot else None)
-        or (cat_entry.get("tmdb_type") if cat_entry else None)
-    )
-    allow_fallback = False
-    if tmdb_type not in ("movie", "tv"):
-        tmdb_type = "movie" if row["category"] == "movies" else "tv"
-        allow_fallback = row["category"] in ("documentaries", "variety", "animation")
-    return tmdb_type, int(tmdb_id), allow_fallback
-
-
-def build_work_from_sources(
-    row: dict,
-    cat_entry: dict | None,
-    zh_entry: dict | None,
-    pilot: dict | None,
-    detail: dict | None,
-    tmdb_type: str | None,
-    tmdb_id: int | None,
-    fetched_at: str,
-) -> dict:
-    """Assemble a normalized GalleryWork record matching renren/src/lib/gallery-types.ts."""
+def make_work(row: dict, detail: dict | None, fetched_at: str) -> dict:
     cat = row["category"]
-    slug = row["slug"]
-    wid = f"{cat}/{slug}"
     rel = row["folder_rel"]
-
-    if pilot:
-        work = dict(pilot)
-        work["id"] = wid
-        work["slug"] = slug
-        work["subtitleCount"] = row["subtitle_count"]
-        work["seasonCount"] = max(int(pilot.get("seasonCount") or 1), row["season_count"])
-        work["relPath"] = rel
-        return work
-
-    aliases_seen: list[str] = []
-    aliases_set: set[str] = set()
-    for src in (
-        (cat_entry or {}).get("aliases") or [],
-        (zh_entry or {}).get("aliases_zh") or [],
-        (zh_entry or {}).get("aliases_en") or [],
-    ):
-        for a in src:
-            s = str(a).strip()
-            if s and s not in aliases_set:
-                aliases_set.add(s)
-                aliases_seen.append(s)
-
-    title_zh = row["title_zh"] or ((cat_entry or {}).get("title_zh") or "").strip()
-    title_en = row["title_en"]
-    original_title = (
-        (zh_entry or {}).get("original_title")
-        or (cat_entry or {}).get("original_title")
-        or title_en
-    )
+    title_en = row["title_en"] or row["slug"].replace("-", " ").title()
+    title_zh = row["title_zh"]
+    original_title = title_en
+    tmdb_id = row["tmdb_id"]
     overview_zh: str | None = None
     overview_en: str | None = None
     tagline: str | None = None
@@ -385,7 +112,7 @@ def build_work_from_sources(
     end_year: int | None = None
     imdb_id: str | None = None
     season_count = row["season_count"]
-    eff_type = tmdb_type
+    eff_type = None
 
     if detail and not detail.get("not_found"):
         eff_type = detail.get("tmdb_type") or eff_type
@@ -419,17 +146,12 @@ def build_work_from_sources(
 
         if eff_type == "tv":
             origin_countries = list(detail.get("origin_country") or [])
-            year = parse_year(detail.get("first_air_date")) or year
             if detail.get("status") in ("Ended", "Canceled"):
                 ey = parse_year(detail.get("last_air_date"))
                 if ey and year and ey >= year:
                     end_year = ey
-            tmdb_seasons = detail.get("number_of_seasons")
-            if isinstance(tmdb_seasons, int) and tmdb_seasons > 0:
-                season_count = max(season_count, tmdb_seasons)
         else:
             origin_countries = list(detail.get("production_countries") or [])
-            year = parse_year(detail.get("release_date")) or year
 
         imdb_id = detail.get("imdb_id")
     elif rel in COURSE_METADATA:
@@ -448,14 +170,14 @@ def build_work_from_sources(
         overview_en = f"Subtitle archive for the open lecture series {title_en}, translated and preserved by volunteer contributors."
 
     record = {
-        "id": wid,
+        "id": rel,
         "category": cat,
-        "slug": slug,
+        "slug": row["slug"],
         "relPath": rel,
         "titleZh": title_zh or title_en,
         "titleEn": title_en,
         "originalTitle": original_title,
-        "aliases": aliases_seen[:12],
+        "aliases": [],
         "year": year,
         "endYear": end_year,
         "genresZh": genres_zh,
@@ -469,7 +191,7 @@ def build_work_from_sources(
         "voteAverage": vote_average,
         "seasonCount": season_count,
         "subtitleCount": row["subtitle_count"],
-        "isHeroFeatured": False,
+        "isHeroFeatured": rel in PINNED_HERO_RELS,
         "featuredQuote": None,
         "fetchedAt": fetched_at,
     }
@@ -495,101 +217,223 @@ def curation_sort_key(work: dict, pinned_rank: dict[str, int]) -> tuple:
     return (1, 0, -has_poster, -has_backdrop, -score, -subs, work["slug"])
 
 
-def main() -> None:
-    env = load_env(ENV_PATH)
-    client = PooledTmdbClient(
-        access_token=env.get("TMDB_ACCESS_TOKEN"),
-        api_key=env.get("TMDB_API_KEY"),
-        rps=DEFAULT_RPS,
+def _read_editorial(source: Path | None) -> tuple[dict, dict]:
+    by_folder, by_media = {}, {}
+    if source:
+        for work in json.loads(owned_path(source).read_text(encoding="utf-8"))["works"]:
+            if work.get("tmdbId") and work.get("tmdbType") in ("movie", "tv"):
+                key = work["category"], work["tmdbType"], work["tmdbId"]
+                by_media[key] = work
+            elif work.get("relPath"):
+                by_folder[work["relPath"]] = work
+    return by_folder, by_media
+
+
+def _editorial_match(row: dict, by_folder: dict, by_media: dict) -> dict | None:
+    """A collection's old folder may refer to several different films."""
+    if not row["tmdb_id"]:
+        work = by_folder.get(row["folder_rel"])
+        if (
+            work
+            and work.get("category") == row["category"]
+            and work.get("year") == row["year"]
+        ):
+            return work
+        return None
+    category = row["category"]
+    kinds = ("movie",) if category == "movies" else ("movie", "tv")
+    matches = [
+        by_media[(category, kind, row["tmdb_id"])]
+        for kind in kinds
+        if (category, kind, row["tmdb_id"]) in by_media
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    return next(
+        (work for work in matches if work.get("relPath") == row["folder_rel"]), None
     )
-    if not client.enabled:
-        raise RuntimeError("Missing TMDB credentials in .env; cannot fetch missing metadata.")
 
-    sqlite_works, total_files = load_sqlite_works()
-    cat_by_cs, zh_by_tmdb, pilot_by_rel, details_cache = load_auxiliary_caches()
-    print(
-        f"Loaded {len(sqlite_works)} works from SQLite ({total_files} files), "
-        f"{len(pilot_by_rel)} pilot works, {len(details_cache)} cached TMDB details."
-    )
 
-    to_fetch: dict[str, tuple[str, int, bool]] = {}
-    targets: list[tuple[dict, str | None, int | None, dict | None, dict | None, dict | None]] = []
-
-    for row in sqlite_works:
-        cat_entry = cat_by_cs.get((row["category"], row["slug"]))
-        pilot = pilot_by_rel.get(row["folder_rel"])
-        ttype, tid, allow_fb = resolve_tmdb_target(row, cat_entry, pilot)
-        zh_entry = zh_by_tmdb.get((ttype, tid)) if (ttype and tid) else None
-        if not pilot and ttype and tid:
-            ckey = f"{ttype}:{tid}"
-            alt_key = f"{'movie' if ttype == 'tv' else 'tv'}:{tid}"
-            if ckey not in details_cache and not (allow_fb and alt_key in details_cache):
-                to_fetch[ckey] = (ttype, tid, allow_fb)
-        targets.append((row, ttype, tid, cat_entry, zh_entry, pilot))
-
-    print(f"Fetching {len(to_fetch)} missing TMDB details at <= {DEFAULT_RPS} RPS...")
-    TMDB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_lock = threading.Lock()
-    if to_fetch:
-        completed = 0
-        with GALLERY_DETAILS_CACHE.open("a", encoding="utf-8") as cache_fh:
-            with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-                futures = {
-                    pool.submit(client.fetch_compact_detail, ttype, tid, allow_fb): (ckey, ttype, tid)
-                    for ckey, (ttype, tid, allow_fb) in to_fetch.items()
-                }
-                for fut in as_completed(futures):
-                    orig_ckey, orig_type, orig_id = futures[fut]
-                    try:
-                        eff_type, compact = fut.result()
-                    except Exception:
-                        eff_type, compact = orig_type, None
-                    entry = (
-                        {"cache_key": orig_ckey, **compact}
-                        if compact is not None
-                        else {"cache_key": orig_ckey, "tmdb_type": eff_type, "tmdb_id": orig_id, "not_found": True}
-                    )
-                    with cache_lock:
-                        details_cache[orig_ckey] = entry
-                        cache_fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
-                        completed += 1
-                        if completed % 250 == 0 or completed == len(to_fetch):
-                            cache_fh.flush()
-                            print(f"TMDB progress: {completed}/{len(to_fetch)}")
-
-    fetched_at = datetime.now(UTC).isoformat()
-    works: list[dict] = []
-    for row, ttype, tid, cat_entry, zh_entry, pilot in targets:
-        ckey = f"{ttype}:{tid}" if (ttype and tid) else None
-        alt_key = f"{'movie' if ttype == 'tv' else 'tv'}:{tid}" if tid else None
-        detail = details_cache.get(ckey) if ckey else None
-        if detail is None and alt_key:
-            detail = details_cache.get(alt_key)
-        works.append(
-            build_work_from_sources(row, cat_entry, zh_entry, pilot, detail, ttype, tid, fetched_at)
+def _featured_quote(
+    db: sqlite3.Connection, root: Path, work: dict, previous: dict | None, extract: bool
+):
+    quote = (previous or {}).get("featuredQuote")
+    if not quote and not extract:
+        return None
+    members = [
+        r[0]
+        for r in db.execute(
+            """
+        SELECT path FROM files WHERE release_id=? AND ext IN ('.ass','.srt')
+        ORDER BY lang='zh-en' DESC,path""",
+            (work["id"],),
         )
+    ]
+    if quote:
+        matches = [
+            item for item in members if quote["sourceFile"] in (item, Path(item).name)
+        ]
+        if len(matches) == 1:
+            return {**quote, "sourceFile": matches[0]}
+    if extract:
+        for member in members[:4]:
+            path = owned_path(root / member)
+            if not path.is_relative_to(root) or not path.is_file():
+                raise ValueError(f"Invalid quote source: {member}")
+            read = (
+                _extract_quote_from_ass
+                if path.suffix == ".ass"
+                else _extract_quote_from_srt
+            )
+            if found := read(path):
+                return {**found, "sourceFile": member}
+    return None
 
-    pinned_rank = {rel: idx for idx, rel in enumerate(PINNED_HERO_RELS)}
-    works.sort(key=lambda w: curation_sort_key(w, pinned_rank))
 
-    assert works and works[0]["relPath"] == "movies/P/pulp-fiction-1994", "Expected Pulp Fiction #1"
+def _apply_editorial(record: dict, source: dict) -> None:
+    """Only presentation fields are reusable. Membership and dates come from SQLite."""
+    for key in (
+        "originalTitle",
+        "aliases",
+        "endYear",
+        "genresZh",
+        "genresEn",
+        "originCountries",
+        "overviewZh",
+        "overviewEn",
+        "tagline",
+        "posterPath",
+        "backdropPath",
+        "voteAverage",
+        "tmdbType",
+        "imdbId",
+    ):
+        if key in source:
+            record[key] = source[key]
+    if source.get("isHeroFeatured") and source.get("relPath") == record["relPath"]:
+        record["isHeroFeatured"] = True
+    if not record["titleZh"] or record["titleZh"] == record["titleEn"]:
+        record["titleZh"] = source.get("titleZh") or record["titleEn"]
 
-    OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = OUTPUT_PATH.with_suffix(".json.tmp")
+
+def build_gallery(
+    *,
+    db_path: Path,
+    root: Path,
+    output: Path,
+    metadata_input: Path | None,
+    cache_dir: Path,
+    offline: bool,
+    pilot: bool = False,
+) -> dict:
+    root = owned_path(root)
+    db_path = owned_path(db_path)
+    if (
+        owned_path(output) == db_path
+        or output.suffix != ".json"
+        or owned_path(output).is_relative_to(root)
+    ):
+        raise ValueError("Choose a JSON output outside the archive")
+    if owned_path(cache_dir).is_relative_to(root):
+        raise ValueError("Choose a cache directory outside the archive")
+    client = TmdbClient(cache_dir, offline=offline)
+    by_folder, by_media = _read_editorial(metadata_input)
+    generated = datetime.now(UTC).isoformat()
+    with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        snapshot = db.execute(
+            "SELECT value FROM metadata WHERE key='snapshot_id'"
+        ).fetchone()
+        if not snapshot:
+            raise ValueError("Missing snapshot ID")
+        total_files = db.execute("SELECT count(*) FROM files").fetchone()[0]
+        releases = {
+            r["folder_rel"]: dict(r)
+            for r in db.execute("""
+            SELECT r.release_id AS folder_rel,r.route_slug AS slug,r.category,
+                   r.title_en,r.title_zh,r.tmdb_id,r.year, count(*) AS subtitle_count,
+                   count(DISTINCT CASE WHEN f.season>0 THEN f.season END) AS season_count
+            FROM releases r JOIN files f ON f.release_id=r.release_id
+            GROUP BY r.release_id ORDER BY r.release_id""")
+        }
+        if (
+            not releases
+            or len(releases)
+            != db.execute("SELECT count(*) FROM releases").fetchone()[0]
+        ):
+            raise ValueError("Missing gallery releases or empty membership")
+        candidates = select_pilot_entries(releases) if pilot else releases.values()
+        works = []
+        for row in candidates:
+            previous = _editorial_match(row, by_folder, by_media)
+            detail = None
+            # Numeric movie and TV IDs can overlap. Mixed shelves require a
+            # media type from matched editorial data before any lookup.
+            if not previous and row["tmdb_id"] and row["category"] in ("movies", "tv"):
+                kind = "movie" if row["category"] == "movies" else "tv"
+                raw = client.fetch(Media(kind, row["tmdb_id"]))
+                if raw:
+                    detail = _compact_detail(kind, raw)
+            work = make_work(row, detail, generated)
+            if previous:
+                _apply_editorial(work, previous)
+            work["featuredQuote"] = _featured_quote(db, root, work, previous, pilot)
+            works.append(work)
+    pinned = {rel: index for index, rel in enumerate(PINNED_HERO_RELS)}
+    works.sort(key=lambda work: curation_sort_key(work, pinned))
+    for work in works:
+        for key in ("genresZh", "genresEn", "originCountries", "aliases"):
+            if not isinstance(work[key], list) or not all(
+                isinstance(value, str) for value in work[key]
+            ):
+                raise ValueError(f"Invalid {key} for {work['id']}")
+        for key in ("posterPath", "backdropPath"):
+            if work[key] is not None and not re.fullmatch(
+                r"/[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+", work[key]
+            ):
+                raise ValueError(f"Invalid {key} for {work['id']}")
+    if not works or len({(w["category"], w["slug"]) for w in works}) != len(works):
+        raise ValueError("Empty or ambiguous gallery")
     payload = {
-        "generatedAt": fetched_at,
-        "totalArchiveWorks": len(works),
+        "snapshotId": snapshot[0],
+        "generatedAt": generated,
+        "totalArchiveWorks": len(releases),
         "totalArchiveSubtitles": total_files,
         "works": works,
     }
-    tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp_path, OUTPUT_PATH)
+    write_json(output, payload)
+    return payload
 
-    posters = sum(1 for w in works if w.get("posterPath"))
-    backdrops = sum(1 for w in works if w.get("backdropPath"))
+
+def main(pilot: bool = False) -> None:
+    name = "gallery-pilot.json" if pilot else "gallery-catalog.json"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", type=Path, default=ROOT / "data/dialogue_fts.sqlite")
+    parser.add_argument("--root", type=Path, default=ROOT / "subtitle-backup-organized")
+    parser.add_argument("--output", type=Path, default=ROOT / "renren/data" / name)
+    parser.add_argument(
+        "--metadata-input",
+        type=Path,
+        help="Optional local gallery with editorial metadata",
+    )
+    parser.add_argument(
+        "--cache-dir", type=Path, default=ROOT / ".search-work/tmdb-cache"
+    )
+    parser.add_argument("--offline", action="store_true")
+    args = parser.parse_args()
+    payload = build_gallery(
+        db_path=args.db,
+        root=args.root,
+        output=args.output,
+        metadata_input=args.metadata_input,
+        cache_dir=args.cache_dir,
+        offline=args.offline,
+        pilot=pilot,
+    )
+    works = payload["works"]
     print(
-        f"Wrote {OUTPUT_PATH} ({OUTPUT_PATH.stat().st_size / (1024 * 1024):.2f} MiB): "
-        f"{len(works)} works, {posters} posters, {backdrops} backdrops, {total_files} subtitles."
+        f"Wrote {len(works):,} works, {sum(bool(w['posterPath']) for w in works):,} posters, "
+        f"{sum(bool(w['featuredQuote']) for w in works):,} quotes to {args.output}"
     )
 
 
