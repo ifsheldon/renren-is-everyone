@@ -2,10 +2,18 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
 
 export function Footer() {
   const pathname = usePathname() ?? "";
-  const isZh = pathname.startsWith("/zh");
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  // Wait until mount to read runtime pathname so statically prerendered /_not-found matches hydration
+  const isZh = mounted && pathname.startsWith("/zh");
 
   return (
     <footer className="border-t border-[var(--gallery-border)] bg-[var(--gallery-bg-surface)] text-[var(--gallery-text-secondary)] transition-colors duration-300">
