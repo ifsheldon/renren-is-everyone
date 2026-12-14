@@ -120,6 +120,18 @@ docker compose up -d --build
 
 See [renren/README.md](./renren/README.md) and [docs/DESIGN.md](./docs/DESIGN.md) for architecture details and design guidelines.
 
+### Shared search code
+
+The CLI and server ship separately.
+They use the same generated OpenCC character conversion, query helpers and SQL for ranking dialogue by release.
+After editing `scripts/normalize.ts.in`, `scripts/quote_ranking.sql` or the indexer's OpenCC mapping, regenerate both packages and run the parity test.
+
+```bash
+uv run --no-project scripts/generate_search_assets.py
+uv run --no-project scripts/generate_search_assets.py --check
+bun test scripts/search-parity.test.ts
+```
+
 ### Index Rebuild & End-to-End Verification
 
 ```bash
