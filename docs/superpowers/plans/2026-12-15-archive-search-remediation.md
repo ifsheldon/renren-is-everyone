@@ -2,7 +2,8 @@
 
 > **Status** · Implemented and verified locally on 2026-12-15 against `d325000`.
 > The [verification record](#local-verification-record) summarizes results and the decisions made during implementation.
-> Deployment and publication remain pending.
+> [Hugging Face v1.1.0](https://huggingface.co/datasets/renren-archive/renren-subtitles/tree/v1.1.0) is published.
+> Website deployment and npm publication remain pending.
 
 **Goal**
 
@@ -23,7 +24,7 @@ Next.js 16, React, TypeScript, Bun, SQLite FTS5, Python 3.12+, PyArrow, OpenCC, 
 This document covers the repository review at `d325000`.
 Read the [archive workflow](../../../README.md), [server contract](../../../renren/README.md), [CLI contract](../../../cli/README.md), [gallery design](../../gallery-design.md) and [release lock](../../../dataset-lock.json) alongside it.
 The evidence below comes from the reviewed snapshot.
-Checked items record local work.
+Checked items record verified work.
 The deployment checklist applies only to a future rollout.
 
 ## Global constraints
@@ -36,7 +37,7 @@ The deployment checklist applies only to a future rollout.
 - Keep credentials out of URLs, outputs, fixtures, JSON caches and logs.
 - Update English and Chinese behavior together, including labels, error states and links.
 - Run the targeted check for each task before implementing the fix, confirm the expected failure, then rerun it after the change.
-- Use the authorized focused commits and leave deployment and publication pending.
+- Use focused commits and keep website deployment and npm publication pending.
 
 ## Review focus
 
@@ -415,7 +416,7 @@ Use a separate local port and leave the running service untouched.
 - [ ] For an authorized deployment, switch the image and both data mounts together and recreate the container so its file bind mount sees the new database.
 - [ ] Verify the live snapshot ID, release links, counts, search and downloads before retiring any previous artifacts.
 - [ ] On a mismatch, elevated errors or missing data, restore the previous image and mount configuration together, recreate the container and repeat the same checks.
-- [ ] For a separately authorized release, verify the compressed artifact and remote digests, update `dataset-lock.json` using the actual published commit, and package the CLI against the matching schema and lock.
+- [x] Verify the compressed artifact and remote digests, update `dataset-lock.json` using the published commit and package the CLI locally against the matching schema and lock.
 
 ## Local verification record
 
@@ -465,7 +466,7 @@ It independently derived the final representative order and snapshot ID from the
   They can select different complete variants when the website breaks title ties by line count and the CLI keeps catalog order.
 - The installed CLI completed 51 offline invocations across Bun 1.4.4 and Node.js 22.16.0, 24.0.0 and 26.15.0.
   A measured 3,698,360,974-byte Zstandard stream and the 5,804,617,728-byte expanded database fit the CLI limits.
-  Publication requires a separately generated and verified archive.
+  The separately compressed release artifact matched the measured size and SHA-256.
 - Both languages and both themes passed desktop and mobile browser checks against the isolated production preview.
   External images, analytics, controlled empty results and rate-limit responses were simulated.
   The desktop category row fits at 1280, 1440, 1536 and 1920 pixels with the full catalog.
@@ -491,8 +492,14 @@ The benchmark did not clear the operating system's file cache.
 ### Rollout boundary
 
 Compose rendered the three read-only mounts and loopback port for both default and staged paths.
-The local Docker daemon denied access, so image inspection and container startup remain unverified.
-The Docker image, running deployment, published dataset, release lock and package registry were left untouched.
+The isolated Docker Compose preview at `448b53f` passed browser, HTTP, MCP, sitemap, download and restart checks with the three read-only mounts.
+The preview container and network were removed after verification.
+The running website was unchanged.
+
+The Hugging Face release [v1.1.0](https://huggingface.co/datasets/renren-archive/renren-subtitles/commit/da1720fd3ab5b4a5a4f80f4417e86518a18a6947) changed only `dialogue_fts.sqlite.zst` and the dataset card.
+The remote catalog and every shard matched the verified inputs.
+The local CLI package embeds the release lock.
+No npm package was published.
 The previous data checksums and mount configuration are in `.search-work/rollback/`.
 Before any rollout, verify the ingress, retain the existing image, switch both mounted files with the application and refresh shared caches.
 

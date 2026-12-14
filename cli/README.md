@@ -16,7 +16,7 @@ The Node.js 22.15.0 Linux binary lacks FTS5 support.
 bunx renren-sub-search search "絕命毒師" --season 3 --episode 1 --limit 3
 npx renren-sub-search search "Top Gear India Special" --limit 1
 
-# Full-text dialogue search (~3.07 GiB compressed SQLite FTS5 index, expanded ~5.38 GiB)
+# Full-text dialogue search (~3.44 GiB compressed SQLite FTS5 index, expanded ~5.41 GiB)
 bunx renren-sub-search quote "凜冬將至" --limit 5
 
 # Fetch a subtitle file by catalog id, sha256 prefix, or archive path
@@ -106,8 +106,10 @@ The size depends on the shard and binary groups can be much larger than text gro
 `local` means a flat offline directory, and `unresolved` means no cached reference exists.
 The CLI checks the catalog schema and reads the SQLite schema and FTS index before accepting a download or using a cached index.
 Quote search uses the representative subtitle path to group matches by release folder.
-This works with the published v1.0.0 index and locally rebuilt indexes.
-The indexed dialogue and available variants depend on the chosen snapshot.
+The bundled lock pins [v1.1.0](https://huggingface.co/datasets/renren-archive/renren-subtitles/tree/v1.1.0), which updates the index while keeping the v1.0.0 catalog and subtitle shards unchanged.
+Use `--revision v1.1.0` to select this release immediately if the cached `main` reference still points to v1.0.0.
+Managed downloads use a separate directory for each revision.
+The CLI also supports v1.0.0 and local builds.
 Downloads are limited to 64 MiB for the catalog, 4 GiB for compressed SQLite and 8 GiB after decompression.
 The lock covers the compressed SQLite stream.
 

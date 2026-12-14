@@ -1,16 +1,16 @@
 {
   "repo": "renren-archive/renren-subtitles",
-  "revision": "177cfc4590550726a0c73736e0bd0332069f7078",
-  "tag": "v1.0.0",
-  "url": "https://huggingface.co/datasets/renren-archive/renren-subtitles/tree/v1.0.0",
+  "revision": "da1720fd3ab5b4a5a4f80f4417e86518a18a6947",
+  "tag": "v1.1.0",
+  "url": "https://huggingface.co/datasets/renren-archive/renren-subtitles/tree/v1.1.0",
   "files": {
     "catalog.parquet": {
       "size_bytes": 21165526,
       "sha256": "e4ef48727f7069952980c5d59c2a713be85d2c950a3878ea2d1bc7111c20ce9c"
     },
     "dialogue_fts.sqlite.zst": {
-      "size_bytes": 3297573918,
-      "sha256": "736af34f7be7c8a76688108171a998f760925cfa402395bfea9b9ce8f9171ddf"
+      "size_bytes": 3698360974,
+      "sha256": "f4975769c7846e98f96965af30df17816df7a323058207f6acab0fc7953fb80e"
     }
   }
 }

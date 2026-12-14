@@ -38,7 +38,8 @@ For a flat local dataset use `--offline` with `--cache-dir` or `RENREN_SUB_SEARC
 Keep this directory separate from the managed cache.
 With `--json`, `pull` returns one object containing the final `status` and two lists of absolute paths named `downloaded` and `reused`.
 Check `status.verification` to distinguish a locally trusted release lock from publisher-only checks.
-Quote ranking groups matches by the representative subtitle's release folder, including when using the published v1.0.0 index.
+Quote ranking groups matches by the representative subtitle's release folder.
+Use `--revision v1.1.0` to select the release pinned by this build even if a local `main` mapping still points to v1.0.0.
 
 ## Configured service (Hosted MCP & HTTP API)
 
@@ -52,7 +53,7 @@ Call MCP endpoint `https://renren.alittlemagic.studio/api/mcp`:
 ## Downloads
 
 Before triggering any remote download, describe the expected transfer and obtain consent.
-The catalog is about 20 MiB and the compressed FTS database is about 3 GiB.
+The v1.1.0 catalog is 20.19 MiB and the FTS database is 3.44 GiB compressed and 5.41 GiB expanded.
 Fetching a file reads part of a shard and can be larger for binary subtitles.
 Use `--allow-download` only with consent.
 Cache deletion requires separate permission.

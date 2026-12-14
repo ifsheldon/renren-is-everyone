@@ -16,8 +16,8 @@
 | :--- | :--- |
 | **Total Subtitle Files** | **317,940** (`25.69 GiB` raw) across TV, Movies, Animation, Documentaries, Variety, and Open Courses |
 | **Formats** | `.srt`, `.ass`, `.ssa`, `.sub` (100% clean UTF-8) + **105** lossless Blu-ray PGS `.sup` (with **34** transcribed `.ass` companions for text-less `.sup` episodes) |
-| **Published v1.0.0 full-text corpus** | **41,911** deduplicated representative works/episodes indexed with SQLite FTS5 (`trigram`) & OpenCC Traditional ↔ Simplified normalization |
-| **Hugging Face Release** | [`renren-archive/renren-subtitles`](https://huggingface.co/datasets/renren-archive/renren-subtitles) — `catalog.parquet` (**20.19 MiB**) + **61** Zstd `data/*.parquet` shards (**3.06 GiB**) + `dialogue_fts.sqlite.zst` (**3.07 GiB**) |
+| **Published v1.1.0 full-text corpus** | **41,945** searchable dialogue documents indexed with SQLite FTS5 (`trigram`) and OpenCC Traditional-to-Simplified normalization |
+| **Hugging Face Release** | [`renren-archive/renren-subtitles`](https://huggingface.co/datasets/renren-archive/renren-subtitles) — `catalog.parquet` (**20.19 MiB**) + **61** Zstd `data/*.parquet` shards (**3.06 GiB**) + `dialogue_fts.sqlite.zst` (**3.44 GiB** compressed, **5.41 GiB** expanded) |
 
 ---
 
@@ -83,7 +83,23 @@ See [cli/README.md](./cli/README.md) and [cli/SKILL.md](./cli/SKILL.md) for all 
 
 ## 3. Hugging Face Dataset & DuckDB
 
-Full lossless Parquet shards, catalog metadata, and the compressed SQLite full-text index are hosted on Hugging Face at **[`renren-archive/renren-subtitles`](https://huggingface.co/datasets/renren-archive/renren-subtitles)** (pinned in [`dataset-lock.json`](./dataset-lock.json)):
+[Hugging Face release v1.1.0](https://huggingface.co/datasets/renren-archive/renren-subtitles/tree/v1.1.0) updates the dialogue index and dataset card.
+The catalog, all 61 Parquet shards and all 317,940 subtitle files are unchanged from v1.0.0.
+The index separates 34 previously merged movie folders and selects longer dialogue tracks for 45 existing documents.
+If you already have the v1.0.0 archive, only the index needs updating.
+[`dataset-lock.json`](./dataset-lock.json) records the exact commit, sizes and SHA-256 digests.
+
+```bash
+set -eu
+hf download renren-archive/renren-subtitles dialogue_fts.sqlite.zst --type dataset --revision v1.1.0 --local-dir renren-v1.1.0
+(
+  cd renren-v1.1.0
+  echo 'f4975769c7846e98f96965af30df17816df7a323058207f6acab0fc7953fb80e  dialogue_fts.sqlite.zst' | sha256sum --check -
+  zstd -d dialogue_fts.sqlite.zst -o dialogue_fts.sqlite
+)
+```
+
+DuckDB can query the catalog directly.
 
 ```sql
 SELECT id, path, title_zh, title_en, season, episode, lang, zh_script
@@ -107,8 +123,10 @@ Prefer full peer-to-peer folder sync of the raw subtitle files?
 
 ### Build a matching web snapshot
 
-The CLI can read the published v1.0.0 index.
-The current web app needs a release-aware SQLite index and a gallery built from the same snapshot.
+The CLI can read both v1.0.0 and v1.1.0.
+The website needs a release-aware SQLite index and a gallery built from the same snapshot.
+To use the verified v1.1.0 download, replace the SQLite build command below with `cp --reflink=auto -P renren-v1.1.0/dialogue_fts.sqlite "$STAGE/dialogue_fts.sqlite"`.
+Generate the gallery against that database and run the same verification.
 Build from the matching `data/catalog.parquet`, `data/data/*.parquet` shards and `subtitle-backup-organized/` archive.
 Keep the previous index and gallery in place while preparing a new pair.
 
@@ -140,8 +158,7 @@ uv run --no-project scripts/verify_search.py "$STAGE" \
 To reuse existing artwork and quotes offline, add `--metadata-input "$PWD/renren/data/gallery-catalog.json"` to the gallery command.
 The builder skips conflicting release years and checks that each quote belongs to the selected folder.
 The verifier compares archive bytes, catalog metadata, Parquet contents, cleaned dialogue, release membership and gallery counts.
-The local rebuild of the reviewed catalog contains 41,945 dialogue documents and 5,861 gallery releases.
-The published index remains pinned in [dataset-lock.json](./dataset-lock.json).
+The v1.1.0 snapshot contains 41,945 dialogue documents and 5,861 gallery releases.
 
 ### Start the website
 
