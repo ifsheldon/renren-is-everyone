@@ -9,7 +9,15 @@ services:
       NODE_ENV: production
       NEXT_TELEMETRY_DISABLED: "1"
       SUBTITLE_DIR: /subtitle-backup-organized
+      SUBTITLE_DB_PATH: /data/subtitles.sqlite
     ports:
       - "3006:3006"
     volumes:
       - ./subtitle-backup-organized:/subtitle-backup-organized:ro
+      - ./renren/data:/app/data:ro
+      - type: bind
+        source: ./data/dialogue_fts.sqlite
+        target: /data/subtitles.sqlite
+        read_only: true
+        bind:
+          create_host_path: false
