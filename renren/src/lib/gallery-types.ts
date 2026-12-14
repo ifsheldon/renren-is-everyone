@@ -1,0 +1,101 @@
+export type WorkCategory =
+  "tv" | "movies" | "animation" | "documentaries" | "variety" | "courses";
+
+export const WORK_CATEGORIES: readonly WorkCategory[] = [
+  "tv",
+  "movies",
+  "animation",
+  "documentaries",
+  "variety",
+  "courses",
+];
+
+export function isValidCategory(value: string): value is WorkCategory {
+  return (WORK_CATEGORIES as readonly string[]).includes(value);
+}
+
+export interface FeaturedQuote {
+  zh: string;
+  en: string;
+  sourceFile: string;
+  locator?: string;
+}
+
+export interface GalleryWork {
+  id: string;
+  category: WorkCategory;
+  slug: string;
+  relPath: string;
+  titleZh: string;
+  titleEn: string;
+  originalTitle?: string;
+  aliases?: string[];
+  year: number | null;
+  endYear?: number | null;
+  genresZh: string[];
+  genresEn: string[];
+  originCountries: string[];
+  overviewZh: string | null;
+  overviewEn: string | null;
+  tagline?: string | null;
+  posterPath: string | null;
+  backdropPath: string | null;
+  voteAverage: number | null;
+  tmdbType?: "movie" | "tv";
+  tmdbId?: number;
+  imdbId?: string | null;
+  seasonCount: number;
+  subtitleCount: number;
+  isHeroFeatured?: boolean;
+  featuredQuote?: FeaturedQuote | null;
+  fetchedAt: string;
+}
+
+export interface GalleryDataset {
+  generatedAt: string;
+  totalArchiveWorks: number;
+  totalArchiveSubtitles: number;
+  works: GalleryWork[];
+}
+
+export type SubtitleLanguageCode = "bilingual" | "chs" | "cht" | "en" | "other";
+
+export interface SubtitleLanguageInfo {
+  code: SubtitleLanguageCode;
+  labelZh: string;
+  labelEn: string;
+  priority: number;
+}
+
+export interface SubtitleFileMeta {
+  name: string;
+  relPath: string;
+  ext: string;
+  langCode: SubtitleLanguageCode;
+  langLabelZh: string;
+  langLabelEn: string;
+  priority: number;
+  sizeBytes: number;
+}
+
+export interface EpisodeGroup {
+  episodeKey: string;
+  episodeNumber: number | null;
+  labelZh: string;
+  labelEn: string;
+  files: SubtitleFileMeta[];
+}
+
+export interface SeasonGroup {
+  seasonKey: string;
+  seasonNumber: number | null;
+  labelZh: string;
+  labelEn: string;
+  fileCount: number;
+  episodes: EpisodeGroup[];
+}
+
+export interface WorkSubtitleTree {
+  totalFiles: number;
+  seasons: SeasonGroup[];
+}
