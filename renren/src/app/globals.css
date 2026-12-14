@@ -3,19 +3,124 @@
 :root {
   --background: #0a0a0a;
   --foreground: #ededed;
+
+  /* Warm Daylight (Afternoon Film Bookstore) gallery theme tokens */
+  --gallery-bg-canvas: #faf6ee;
+  --gallery-bg-surface: #f3ece0;
+  --gallery-bg-card: #fffdf9;
+  --gallery-border: #e5dccb;
+  --gallery-text-primary: #231e19;
+  --gallery-text-secondary: #6e655b;
+  --gallery-text-muted: #9a8f82;
+  --gallery-accent-warm: #e0632b;
+  --gallery-accent-warm-soft: rgba(224, 99, 43, 0.12);
+  --gallery-accent-subtitle: #c88212;
+  --gallery-accent-subtitle-soft: rgba(200, 130, 18, 0.14);
+  --gallery-glow: rgba(224, 99, 43, 0.08);
+  --gallery-shadow-card:
+    0 6px 20px -6px rgba(35, 30, 25, 0.14),
+    0 2px 6px -2px rgba(35, 30, 25, 0.08);
+
+  --gallery-cat-movies: #d94f30;
+  --gallery-cat-tv: #2b6cb0;
+  --gallery-cat-animation: #d98a1c;
+  --gallery-cat-documentaries: #2f855a;
+  --gallery-cat-variety: #c84b78;
+  --gallery-cat-courses: #6b4e9b;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-gallery-theme="light"]) {
+    --gallery-bg-canvas: #171412;
+    --gallery-bg-surface: #211c18;
+    --gallery-bg-card: #26211c;
+    --gallery-border: #362f28;
+    --gallery-text-primary: #f3ece1;
+    --gallery-text-secondary: #b0a495;
+    --gallery-text-muted: #7d7266;
+    --gallery-accent-warm: #f07b42;
+    --gallery-accent-warm-soft: rgba(240, 123, 66, 0.16);
+    --gallery-accent-subtitle: #f2b84b;
+    --gallery-accent-subtitle-soft: rgba(242, 184, 75, 0.16);
+    --gallery-glow: rgba(242, 184, 75, 0.11);
+    --gallery-shadow-card: 0 10px 28px -8px rgba(0, 0, 0, 0.55);
+
+    --gallery-cat-movies: #ee6c4d;
+    --gallery-cat-tv: #5b9bd5;
+    --gallery-cat-animation: #f2b84b;
+    --gallery-cat-documentaries: #4ead7e;
+    --gallery-cat-variety: #e3739b;
+    --gallery-cat-courses: #9a7fd1;
+  }
+}
+
+:root[data-gallery-theme="dark"] {
+  --gallery-bg-canvas: #171412;
+  --gallery-bg-surface: #211c18;
+  --gallery-bg-card: #26211c;
+  --gallery-border: #362f28;
+  --gallery-text-primary: #f3ece1;
+  --gallery-text-secondary: #b0a495;
+  --gallery-text-muted: #7d7266;
+  --gallery-accent-warm: #f07b42;
+  --gallery-accent-warm-soft: rgba(240, 123, 66, 0.16);
+  --gallery-accent-subtitle: #f2b84b;
+  --gallery-accent-subtitle-soft: rgba(242, 184, 75, 0.16);
+  --gallery-glow: rgba(242, 184, 75, 0.11);
+  --gallery-shadow-card: 0 10px 28px -8px rgba(0, 0, 0, 0.55);
+
+  --gallery-cat-movies: #ee6c4d;
+  --gallery-cat-tv: #5b9bd5;
+  --gallery-cat-animation: #f2b84b;
+  --gallery-cat-documentaries: #4ead7e;
+  --gallery-cat-variety: #e3739b;
+  --gallery-cat-courses: #9a7fd1;
+}
+
+:root[data-gallery-theme="light"] {
+  --gallery-bg-canvas: #faf6ee;
+  --gallery-bg-surface: #f3ece0;
+  --gallery-bg-card: #fffdf9;
+  --gallery-border: #e5dccb;
+  --gallery-text-primary: #231e19;
+  --gallery-text-secondary: #6e655b;
+  --gallery-text-muted: #9a8f82;
+  --gallery-accent-warm: #e0632b;
+  --gallery-accent-warm-soft: rgba(224, 99, 43, 0.12);
+  --gallery-accent-subtitle: #c88212;
+  --gallery-accent-subtitle-soft: rgba(200, 130, 18, 0.14);
+  --gallery-glow: rgba(224, 99, 43, 0.08);
+  --gallery-shadow-card:
+    0 6px 20px -6px rgba(35, 30, 25, 0.14),
+    0 2px 6px -2px rgba(35, 30, 25, 0.08);
+
+  --gallery-cat-movies: #d94f30;
+  --gallery-cat-tv: #2b6cb0;
+  --gallery-cat-animation: #d98a1c;
+  --gallery-cat-documentaries: #2f855a;
+  --gallery-cat-variety: #c84b78;
+  --gallery-cat-courses: #6b4e9b;
+}
+
+.font-display {
+  font-family:
+    var(--font-display), "Songti SC", "STSong", "Noto Serif CJK SC",
+    "Noto Serif SC", Georgia, serif;
 }
 
 body {
-  color: var(--foreground);
-  background: var(--background);
-  font-family: "Inter", sans-serif;
+  color: var(--gallery-text-primary);
+  background: var(--gallery-bg-canvas);
+  font-family:
+    var(--font-geist-sans), "PingFang SC", "Noto Sans SC", sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Custom Scrollbar */
+/* Subtle, theme-friendly scrollbars */
 ::-webkit-scrollbar {
-  width: 8px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -23,10 +128,20 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #333;
-  border-radius: 4px;
+  background: rgba(125, 114, 102, 0.35);
+  border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #555;
+  background: rgba(125, 114, 102, 0.55);
+}
+
+/* Hide scrollbars cleanly on horizontally swipeable pill rails */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
