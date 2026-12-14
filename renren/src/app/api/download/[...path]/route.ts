@@ -11,29 +11,18 @@ export async function GET(
   _req: NextRequest,
   context: RouteContext,
 ): Promise<NextResponse> {
-  const { path: rawSegments } = await context.params;
-  let decodedSegments: string[];
-  try {
-    decodedSegments = rawSegments.map((segment) => decodeURIComponent(segment));
-  } catch {
-    return NextResponse.json(
-      { error: "Invalid path encoding" },
-      { status: 400 },
-    );
-  }
+  // Next.js supplies decoded segments, including literal percent signs in filenames.
+  const { path: segments } = await context.params;
 
   // Reject explicit traversal segments before filesystem resolution
-  if (
-    decodedSegments.length === 0 ||
-    decodedSegments.some((segment) => isUnsafePathSegment(segment))
-  ) {
+  if (segments.length === 0 || segments.some(isUnsafePathSegment)) {
     return NextResponse.json(
       { error: "Invalid subtitle path" },
       { status: 400 },
     );
   }
 
-  const safePath = await resolveSafeSubtitlePath(decodedSegments);
+  const safePath = await resolveSafeSubtitlePath(segments);
   if (!safePath) {
     return NextResponse.json(
       { error: "Subtitle file not found" },

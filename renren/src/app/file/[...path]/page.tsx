@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { DirectoryPageView } from "@/components/DirectoryPageView";
 import { SubtitleReaderView } from "@/components/SubtitleReaderView";
 import { getFileContent, getSubtitleFiles, isDirectory } from "@/lib/files";
+import { isUnsafePathSegment } from "@/lib/gallery";
 
 type Props = {
   params: Promise<{ path: string[] }>;
@@ -12,7 +13,7 @@ export const dynamic = "force-dynamic";
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { path } = await params;
-  const decodedPath = path.map((p) => decodeURIComponent(p)).join("/");
+  const decodedPath = path.join("/");
   return {
     title: `${decodedPath} — RenRen is Everyone`,
     description: `Browse or read ${decodedPath}`,
@@ -20,9 +21,11 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 }
 
 export default async function FilePage({ params }: Props) {
-  const { path: pathSegments } = await params;
-  const decodedSegments = pathSegments.map((p) => decodeURIComponent(p));
-  const relativePath = decodedSegments.join("/");
+  // Page params are URL-encoded, unlike metadata and route handler params.
+  const { path } = await params;
+  const segments = path.map(decodeURIComponent);
+  if (segments.some(isUnsafePathSegment)) notFound();
+  const relativePath = segments.join("/");
 
   const isDir = await isDirectory(relativePath);
   if (isDir) {
@@ -31,7 +34,7 @@ export default async function FilePage({ params }: Props) {
       <DirectoryPageView
         files={files}
         currentPath={relativePath}
-        segments={decodedSegments}
+        segments={segments}
         lang="en"
       />
     );
@@ -46,7 +49,7 @@ export default async function FilePage({ params }: Props) {
     <SubtitleReaderView
       content={content}
       relativePath={relativePath}
-      segments={decodedSegments}
+      segments={segments}
       lang="en"
     />
   );
