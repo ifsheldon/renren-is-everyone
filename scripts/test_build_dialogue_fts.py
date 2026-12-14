@@ -297,47 +297,165 @@ class DialogueIndexTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "regular subtitle"):
             read_dialogue((self.root, rep))
 
-    def test_verifier_detects_wrong_variants_and_stale_shard_payloads(self):
-        first = self.subtitle("alpha", "first.srt", "First dialogue")
-        second = self.subtitle("alpha", "second.srt", "Second dialogue")
-        rows = [first, second]
-        with TemporaryDirectory(dir=Path.cwd()) as tmp:
-            dataset = Path(tmp)
-            shard = dataset / "data/tv-A.parquet"
-            shard.parent.mkdir()
-            entries = [
-                dict(
-                    asdict(row),
-                    path=row.path.as_posix(),
-                    shard="data/tv-A.parquet",
-                    row_group=0,
-                    row_in_shard=i,
-                )
-                for i, row in enumerate(rows)
-            ]
-            pq.write_table(pa.Table.from_pylist(entries), dataset / "catalog.parquet")
-            payloads = [
-                {
-                    "id": row.id,
-                    "path": row.path.as_posix(),
-                    "content": (self.root / row.path).read_text(),
-                }
-                for row in rows
-            ]
-            pq.write_table(pa.Table.from_pylist(payloads), shard)
-            with closing(sqlite3.connect(dataset / "dialogue_fts.sqlite")) as db:
-                populate(db, rows, self.root, "fixture")
-                verify(dataset, self.root)
-                db.execute("UPDATE files SET work_id=1 WHERE id=?", (second.id,))
-                db.commit()
-                with self.assertRaisesRegex(ValueError, "work association"):
-                    verify(dataset, self.root)
-                db.execute("UPDATE files SET work_id=2 WHERE id=?", (second.id,))
-                db.commit()
-            payloads[1]["content"] = payloads[0]["content"]
-            pq.write_table(pa.Table.from_pylist(payloads), shard)
-            with self.assertRaisesRegex(ValueError, "Subtitle bytes differ"):
-                verify(dataset, self.root)
+    def dataset(self):
+        self.tmp = TemporaryDirectory(dir=Path.cwd())
+        self.addCleanup(self.tmp.cleanup)
+        self.dataset_dir = Path(self.tmp.name)
+        self.catalog = self.dataset_dir / "catalog.parquet"
+        self.shard = self.dataset_dir / "data/tv-A.parquet"
+        self.shard.parent.mkdir()
+        self.index = self.dataset_dir / "dialogue_fts.sqlite"
+        rows = [
+            self.subtitle("alpha", "first.srt", "First dialogue"),
+            self.subtitle("alpha", "first.英文.srt", "English dialogue", "en"),
+            replace(self.subtitle("beta", "second.srt", "Second dialogue"), season=1),
+        ]
+        self.entries = [
+            dict(
+                asdict(row),
+                path=row.path.as_posix(),
+                shard="data/tv-A.parquet",
+                row_group=0,
+                row_in_shard=i,
+            )
+            for i, row in enumerate(rows)
+        ]
+        self.payloads = [
+            {
+                "id": row.id,
+                "path": row.path.as_posix(),
+                "content": (self.root / row.path).read_text(),
+            }
+            for row in rows
+        ]
+        pq.write_table(pa.Table.from_pylist(self.entries), self.catalog)
+        pq.write_table(pa.Table.from_pylist(self.payloads), self.shard)
+        with closing(sqlite3.connect(self.index)) as db:
+            populate(
+                db,
+                rows,
+                self.root,
+                hashlib.sha256(self.catalog.read_bytes()).hexdigest(),
+            )
+            self.snapshot = db.execute(
+                "SELECT value FROM metadata WHERE key='snapshot_id'"
+            ).fetchone()[0]
+        return rows
+
+    def test_verifier_detects_stale_sqlite_fields_even_when_ids_match(self):
+        first, _, second = self.dataset()
+        verify(self.dataset_dir, self.root)
+        good = self.index.read_bytes()
+        for query, params, field in (
+            (
+                "UPDATE dialogue_fts SET dialogue='stale text' WHERE rowid=1",
+                (),
+                "dialogue",
+            ),
+            (
+                "UPDATE dialogue_fts SET title_en='stale title' WHERE rowid=1",
+                (),
+                "title_en",
+            ),
+            (
+                "UPDATE files SET title_zh='stale title' WHERE id=?",
+                (first.id,),
+                "title_zh",
+            ),
+            ("UPDATE files SET season=9 WHERE id=?", (first.id,), "season"),
+            ("UPDATE files SET lang='en' WHERE id=?", (first.id,), "lang"),
+            ("UPDATE files SET work_id=2 WHERE id=?", (first.id,), "work_id"),
+            ("UPDATE files SET release_id=NULL WHERE id=?", (first.id,), "release_id"),
+            (
+                "UPDATE works SET rep_file_id=? WHERE work_id=1",
+                (second.id,),
+                "rep_file_id",
+            ),
+            ("UPDATE works SET release_id=NULL WHERE work_id=1", (), "release_id"),
+            (
+                "UPDATE releases SET route_slug='moved' WHERE release_id=?",
+                (first.release_id,),
+                "route_slug",
+            ),
+            ("UPDATE metadata SET value='wrong'", (), "snapshot_id"),
+        ):
+            with self.subTest(field=field, statement=query):
+                self.index.write_bytes(good)
+                with closing(sqlite3.connect(self.index)) as db:
+                    db.execute(query, params)
+                    db.commit()
+                with self.assertRaisesRegex(ValueError, field) as caught:
+                    verify(self.dataset_dir, self.root)
+                self.assertNotIn("stale text", str(caught.exception))
+                self.assertNotIn("First dialogue", str(caught.exception))
+                if field == "dialogue":
+                    self.assertIn(first.id, str(caught.exception))
+                    self.assertIn(first.release_id, str(caught.exception))
+
+    def test_verifier_detects_updated_source_and_shard_with_previous_fts(self):
+        first, *_ = self.dataset()
+        changed = "Fresh dialogue"
+        (self.root / first.path).write_text(changed)
+        self.payloads[0]["content"] = changed
+        self.entries[0]["sha256"] = hashlib.sha256(changed.encode()).hexdigest()
+        pq.write_table(pa.Table.from_pylist(self.entries), self.catalog)
+        pq.write_table(pa.Table.from_pylist(self.payloads), self.shard)
+        with self.assertRaisesRegex(ValueError, "dialogue"):
+            verify(self.dataset_dir, self.root)
+
+    def test_verifier_detects_shard_content_or_coordinate_changes(self):
+        self.dataset()
+        self.entries[0]["row_group"] = 1
+        pq.write_table(pa.Table.from_pylist(self.entries), self.catalog)
+        with self.assertRaisesRegex(ValueError, "coordinates"):
+            verify(self.dataset_dir, self.root)
+        self.entries[0]["row_group"] = 0
+        pq.write_table(pa.Table.from_pylist(self.entries), self.catalog)
+        self.payloads[1]["content"] = self.payloads[0]["content"]
+        pq.write_table(pa.Table.from_pylist(self.payloads), self.shard)
+        with self.assertRaisesRegex(ValueError, "Subtitle bytes differ"):
+            verify(self.dataset_dir, self.root)
+
+    def test_gallery_snapshot_routes_counts_and_quote_membership(self):
+        first, _, second = self.dataset()
+        gallery = self.dataset_dir / "gallery.json"
+        works = [
+            {
+                "id": row.release_id,
+                "relPath": row.release_id,
+                "category": row.category,
+                "slug": row.slug,
+                "subtitleCount": count,
+                "seasonCount": seasons,
+                "featuredQuote": {"sourceFile": row.path.as_posix()},
+            }
+            for row, count, seasons in ((first, 2, 0), (second, 1, 1))
+        ]
+        document = {
+            "snapshotId": self.snapshot,
+            "totalArchiveWorks": 2,
+            "totalArchiveSubtitles": 3,
+            "works": works,
+        }
+        gallery.write_text(json.dumps(document))
+        verify(self.dataset_dir, self.root, gallery)
+        for target, field, value in (
+            (document, "snapshotId", "wrong"),
+            (document, "totalArchiveSubtitles", 2),
+            (document, "works", works[:1]),
+            (works[0], "slug", "beta"),
+            (works[0], "relPath", second.release_id),
+            (works[0], "subtitleCount", 1),
+            (works[0], "seasonCount", 2),
+            (works[0]["featuredQuote"], "sourceFile", second.path.as_posix()),
+        ):
+            with self.subTest(field=field):
+                old = target[field]
+                target[field] = value
+                gallery.write_text(json.dumps(document))
+                with self.assertRaisesRegex(ValueError, field):
+                    verify(self.dataset_dir, self.root, gallery)
+                target[field] = old
 
 
 if __name__ == "__main__":

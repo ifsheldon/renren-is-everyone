@@ -366,7 +366,11 @@ def select_variant(
 
 
 def rank_groups(
-    rows: list[Subtitle], root: Path, report: bool = False
+    rows: list[Subtitle],
+    root: Path,
+    report: bool = False,
+    *,
+    verified: dict[str, Coverage] | None = None,
 ) -> list[Subtitle]:
     sizes = Counter(r.release_key for r in rows)
     groups = defaultdict(list)
@@ -377,7 +381,10 @@ def rank_groups(
     competitors = (group for group in groups.values() if len(group) > 1)
     with ProcessPoolExecutor(max_workers=7, mp_context=get_context("spawn")) as pool:
         for batch in batched(competitors, 1024):
-            scores = pool.map(assess_group, ((root, g) for g in batch), chunksize=6)
+            if verified is None:
+                scores = pool.map(assess_group, ((root, g) for g in batch), chunksize=6)
+            else:
+                scores = ([verified[r.id] for r in group] for group in batch)
             for group, metrics in zip(batch, scores, strict=True):
                 reps.append(select_variant(group, metrics, report))
             if len(batch) == 1024:
