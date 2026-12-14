@@ -39,7 +39,11 @@ export async function GET(
     const asciiFallback = fileName
       .replace(/[^\x20-\x7E]/g, "_")
       .replace(/"/g, "'");
-    const encodedUtf8 = encodeURIComponent(fileName);
+    // The extended filename parameter permits fewer characters than a URL segment.
+    const encodedUtf8 = encodeURIComponent(fileName).replaceAll(
+      /['()*]/g,
+      (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+    );
 
     return new NextResponse(downloadStream(handle), {
       status: 200,

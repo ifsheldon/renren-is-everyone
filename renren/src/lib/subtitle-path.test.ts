@@ -71,6 +71,14 @@ test("directory, reader and downloads agree on original bytes, types and links",
         true,
       );
     }
+    const punctuated = "tv/That's (特别)*.ass";
+    await fs.writeFile(path.join(root, punctuated), text);
+    const attachment = await request(punctuated);
+    expect(
+      attachment.headers.get("Content-Disposition")?.split("filename*=")[1],
+    ).toBe("UTF-8''That%27s%20%28%E7%89%B9%E5%88%AB%29%2A.ass");
+    await attachment.body?.cancel();
+    await fs.unlink(path.join(root, punctuated));
     await (await request(filename)).body?.cancel();
     // A file replacement must also invalidate the reader and listing.
     await fs.writeFile(path.join(root, "tv/other.srt"), "new version");
