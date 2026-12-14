@@ -1,5 +1,5 @@
 import { escapeFts5Phrase, RANK_HITS_SQL, tradToSimp } from "./normalize.js";
-import { openReadOnlySqlite } from "./sqlite.js";
+import { openReadOnlySqlite, QUOTE_CANDIDATES_SQL } from "./sqlite.js";
 
 export interface QuoteFileVariant {
   id: string;
@@ -86,7 +86,7 @@ export async function searchQuotesSqlite(
       .prepare<RawQuoteRow>(
         `WITH hits AS MATERIALIZED (
            SELECT rowid AS work_id FROM dialogue_fts WHERE ${filter} LIMIT 80
-         ) ${RANK_HITS_SQL}
+         ) ${QUOTE_CANDIDATES_SQL} ${RANK_HITS_SQL}
          SELECT selected.*, ${snippet} AS snippet
          FROM selected CROSS JOIN dialogue_fts ON dialogue_fts.rowid = selected.work_id
          ${useFts ? "WHERE dialogue MATCH ?" : ""}

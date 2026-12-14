@@ -324,6 +324,9 @@ export async function searchQuotes(
       .query<RawQuoteRow>(
         `WITH hits AS MATERIALIZED (
            SELECT rowid AS work_id FROM dialogue_fts WHERE dialogue MATCH ? LIMIT 80
+         ), candidates AS (
+           SELECT w.*,COALESCE(w.release_id,w.slug) AS release_key
+           FROM hits h JOIN works w ON w.work_id=h.work_id
          ) ${RANK_HITS_SQL}
          SELECT selected.*, (SELECT route_slug FROM releases WHERE release_id=selected.release_id) AS gallery_slug, snippet(dialogue_fts, 3, '【', '】', '…', 20) AS snippet
          FROM selected CROSS JOIN dialogue_fts ON dialogue_fts.rowid = selected.work_id

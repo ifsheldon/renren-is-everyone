@@ -84,6 +84,24 @@ export async function openReadOnlySqlite(
   }
 }
 
+// Match scripts/release_identity.py's folder grammar for the bounded hit set.
+// A movie's parent includes its collection, while a TV series spans seasons.
+// JSON quoting preserves filenames containing quotes or other special characters.
+export const QUOTE_CANDIDATES_SQL = `
+  , matched AS (
+    SELECT w.*, '[' || replace(json_quote(f.path), '/', '","') || ']' AS segments
+    FROM hits h JOIN works w ON w.work_id = h.work_id
+    JOIN files f ON f.id = w.rep_file_id
+  ), candidates AS (
+    SELECT m.*, CASE category
+      WHEN 'movies' THEN json_remove(segments, '$[#-1]')
+      WHEN 'tv' THEN json_extract(segments, '$[1]', '$[2]')
+      WHEN 'other' THEN slug WHEN '_unidentified_md5' THEN slug
+      ELSE json_extract(segments, '$[1]')
+    END AS release_key
+    FROM matched m
+  )`;
+
 /** Validate the fields used by quote search. Snippets require dialogue at FTS column 3. */
 export async function verifySqliteIndex(filePath: string, sizeBytes: number) {
   const db = await openReadOnlySqlite(filePath);
@@ -115,17 +133,17 @@ export async function verifySqliteIndex(filePath: string, sizeBytes: number) {
         throw new Error("Expected trigram FTS5 dialogue index");
       }
       db.prepare(
-        `SELECT work_id, category, slug, title_en, title_zh, year, season, episode, rep_file_id, release_id FROM works LIMIT 0`,
-      ).all();
-      db.prepare(
         `SELECT work_id, id, path, lang, zh_script, ext, size_bytes, line_count FROM files LIMIT 0`,
       ).all();
       db.prepare(
-        "SELECT rowid FROM dialogue_fts WHERE dialogue MATCH ? LIMIT 1",
+        `WITH hits AS MATERIALIZED (
+          SELECT rowid AS work_id FROM dialogue_fts WHERE dialogue MATCH ? LIMIT 1
+        ) ${QUOTE_CANDIDATES_SQL}
+        SELECT work_id, category, slug, title_en, title_zh, year, season, episode, rep_file_id, release_key FROM candidates`,
       ).all('"probe"');
     } catch (cause) {
       throw new Error(
-        "Unsupported SQLite schema. Use a release-aware subtitle index with trigram FTS5.",
+        "Unsupported SQLite schema. Quote search requires the subtitle index, trigram FTS5 and SQLite JSON functions.",
         { cause },
       );
     }

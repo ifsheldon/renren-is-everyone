@@ -14,6 +14,7 @@ import {
   getCacheStatus,
 } from "./cache.js";
 import { ensureCatalogParquet, ensureFtsSqlite } from "./download.js";
+import { searchQuotesSqlite } from "./fts.js";
 
 import {
   DatasetRef,
@@ -50,14 +51,14 @@ async function sqliteFixture(cacheDir: string, valid = true) {
       valid
         ? `
       CREATE TABLE works(work_id INTEGER PRIMARY KEY,category TEXT,slug TEXT,title_en TEXT,title_zh TEXT,
-        year INTEGER,season INTEGER,episode INTEGER,rep_file_id TEXT,release_id TEXT);
+        year INTEGER,season INTEGER,episode INTEGER,rep_file_id TEXT);
       CREATE TABLE files(work_id INTEGER,id TEXT PRIMARY KEY,path TEXT,lang TEXT,zh_script TEXT,
-        ext TEXT,size_bytes INTEGER,line_count INTEGER,release_id TEXT);
+        ext TEXT,size_bytes INTEGER,line_count INTEGER);
       CREATE VIRTUAL TABLE dialogue_fts USING fts5(
         work_id UNINDEXED,title_en,title_zh,dialogue,tokenize='trigram'
       );
-      INSERT INTO works VALUES (1,'tv','fixture','Fixture','',2020,1,1,'a','r');
-      INSERT INTO files VALUES (1,'a','fixture.srt','en','none','.srt',10,1,'r');
+      INSERT INTO works VALUES (1,'tv','fixture','Fixture','',2020,1,1,'a');
+      INSERT INTO files VALUES (1,'a','tv/F/fixture/season-01/fixture.srt','en','none','.srt',10,1);
       INSERT INTO dialogue_fts VALUES (1,'Fixture','','a searchable fixture');
     `
         : "CREATE TABLE sample AS SELECT randomblob(524288) AS data",
@@ -67,6 +68,57 @@ async function sqliteFixture(cacheDir: string, valid = true) {
   }
   return fs.readFile(file);
 }
+
+test("quote ranking applies the two-hit cap per release folder, including collections, seasons and identical documentary metadata", async () => {
+  await withCache(async (ctx) => {
+    await sqliteFixture(ctx.cacheDir);
+    const file = path.join(ctx.cacheDir, "fixture.sqlite");
+    const db = new Database(file);
+    try {
+      db.exec("PRAGMA synchronous=OFF");
+      const paths = [
+        "documentaries/apollo-11/cut-1.srt",
+        "documentaries/apollo-11/cut-2.srt",
+        "documentaries/apollo-11/cut-3.srt",
+        "documentaries/apollo-11-2019/cut-4.srt",
+        "movies/A/collection/apollo-1/film.srt",
+        "movies/A/collection/apollo-2/film.srt",
+        "movies/A/collection/apollo-3/film.srt",
+        "tv/A/apollo/season-01/episode.srt",
+        "tv/A/apollo/season-02/episode.srt",
+        "tv/A/apollo/season-03/episode.srt",
+      ];
+      for (const [index, relativePath] of paths.entries()) {
+        const id = index + 2;
+        const category = relativePath.split("/")[0];
+        const phrase = `${category} landing`;
+        db.run(
+          "INSERT INTO works VALUES (?,?,'apollo','Apollo','',2019,1,?,?)",
+          id,
+          category,
+          id,
+          String(id),
+        );
+        db.run(
+          "INSERT INTO files VALUES (?,?,?,'en','none','.srt',10,1)",
+          id,
+          String(id),
+          relativePath,
+        );
+        db.run("INSERT INTO dialogue_fts VALUES (?,'Apollo','',?)", id, phrase);
+      }
+    } finally {
+      db.close();
+    }
+    const match = async (category: string) =>
+      (await searchQuotesSqlite(file, `${category} landing`, 10)).map(
+        (row) => row.work_id,
+      );
+    expect(await match("documentaries")).toEqual([2, 3, 5]);
+    expect(await match("movies")).toEqual([6, 7, 8]);
+    expect(await match("tv")).toEqual([9, 10]);
+  });
+});
 
 test("clean preserves unrelated files in an explicit cache directory", async () => {
   await withCache(async ({ cacheDir }) => {
@@ -197,7 +249,7 @@ const parquet = new Uint8Array(
   await fs.readFile(path.join(fixtures, CATALOG_FILENAME)),
 );
 
-test("SQLite requires a searchable FTS schema, including release identity", async () => {
+test("SQLite requires a searchable FTS schema, including the representative file ID", async () => {
   await withCache(async (ctx) => {
     const raw = await sqliteFixture(ctx.cacheDir, false);
     globalThis.fetch = async () =>
@@ -211,7 +263,9 @@ test("SQLite requires a searchable FTS schema, including release identity", asyn
     await sqliteFixture(ctx.cacheDir);
     const file = path.join(ctx.cacheDir, "fixture.sqlite");
     const db = new Database(file);
-    db.exec("PRAGMA synchronous=OFF; ALTER TABLE works DROP COLUMN release_id");
+    db.exec(
+      "PRAGMA synchronous=OFF; ALTER TABLE works DROP COLUMN rep_file_id",
+    );
     db.close();
     const compressed = zstdCompressSync(await fs.readFile(file));
     globalThis.fetch = async () => new Response(new Uint8Array(compressed));

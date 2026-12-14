@@ -1,8 +1,8 @@
   , ranked AS (
     SELECT w.*,
-           count(*) OVER (PARTITION BY w.category, COALESCE(w.release_id, w.slug)) AS matches,
-           row_number() OVER (PARTITION BY w.category, COALESCE(w.release_id, w.slug) ORDER BY w.season IS NULL, w.work_id) AS episode_rank
-    FROM hits h JOIN works w ON w.work_id = h.work_id
+           count(*) OVER (PARTITION BY w.category, w.release_key) AS matches,
+           row_number() OVER (PARTITION BY w.category, w.release_key ORDER BY w.season IS NULL, w.work_id) AS episode_rank
+    FROM candidates w
   ), selected AS MATERIALIZED (
     SELECT ranked.*, CASE category
       WHEN 'tv' THEN 0 WHEN 'movies' THEN 0 WHEN 'animation' THEN 1

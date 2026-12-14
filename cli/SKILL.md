@@ -38,7 +38,7 @@ For a flat local dataset use `--offline` with `--cache-dir` or `RENREN_SUB_SEARC
 Keep this directory separate from the managed cache.
 With `--json`, `pull` returns one object containing the final `status` and two lists of absolute paths named `downloaded` and `reused`.
 Check `status.verification` to distinguish a locally trusted release lock from publisher-only checks.
-Quote search requires an index with release IDs.
+Quote ranking groups matches by the representative subtitle's release folder, including when using the published v1.0.0 index.
 
 ## Configured service (Hosted MCP & HTTP API)
 
