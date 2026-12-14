@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { AgentsInfo } from "@/components/AgentsInfo";
 import { DownloadInfo } from "@/components/DownloadInfo";
 
 type ThemeMode = "light" | "dark";
@@ -135,6 +136,7 @@ export function GalleryTopBar({
                 : "Gallery"}
           </Link>
 
+          <AgentsInfo lang={lang} />
           <DownloadInfo lang={lang} />
 
           <button
