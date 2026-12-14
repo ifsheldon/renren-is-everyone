@@ -248,13 +248,13 @@ export function GalleryBrowser({ heroPool, initialPage, lang }: Props) {
           aria-label={lang === "zh" ? "筛选与搜索" : "Filter and search"}
           className="sticky top-14 z-30 mb-7 border-b border-[var(--gallery-border)] bg-[var(--gallery-bg-canvas)]/92 py-3 backdrop-blur-md transition-colors duration-300"
         >
-          <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+          <div className="flex flex-col gap-3 xl:flex-row xl:flex-wrap xl:items-center xl:justify-between">
             {/* Scrollbar-free category pills */}
-            <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
+            <div className="no-scrollbar flex max-w-full items-center gap-1.5 overflow-x-auto xl:shrink-0 xl:gap-1">
               <button
                 type="button"
                 onClick={() => pagination.select({ category: "all" })}
-                className={`shrink-0 cursor-pointer rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                className={`shrink-0 cursor-pointer rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors xl:px-2 ${
                   selectedCategory === "all"
                     ? "border-[var(--gallery-accent-warm)] bg-[var(--gallery-accent-warm-soft)] text-[var(--gallery-text-primary)]"
                     : "border-[var(--gallery-border)] bg-[var(--gallery-bg-card)] text-[var(--gallery-text-secondary)] hover:text-[var(--gallery-text-primary)]"
@@ -274,7 +274,7 @@ export function GalleryBrowser({ heroPool, initialPage, lang }: Props) {
                     key={cat}
                     type="button"
                     onClick={() => pagination.select({ category: cat })}
-                    className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                    className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors xl:gap-1 xl:px-2 ${
                       isActive
                         ? "bg-[var(--gallery-bg-card)] text-[var(--gallery-text-primary)]"
                         : "border-[var(--gallery-border)] bg-[var(--gallery-bg-card)]/70 text-[var(--gallery-text-secondary)] hover:text-[var(--gallery-text-primary)]"
@@ -304,7 +304,7 @@ export function GalleryBrowser({ heroPool, initialPage, lang }: Props) {
 
             {/* Search + Custom Sort */}
             <div className="flex shrink-0 items-center gap-2">
-              <div className="relative flex-1 sm:w-64 xl:w-44 2xl:w-52 xl:flex-initial">
+              <div className="relative flex-1 sm:w-64 xl:w-44 xl:flex-initial">
                 <SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--gallery-text-muted)]" />
                 <input
                   type="search"
