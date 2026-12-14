@@ -73,8 +73,8 @@ export function GalleryTopBar({
         : `/zh${normalized}`
       : normalized;
 
-  const galleryHomeHref = lang === "zh" ? "/zh/gallery" : "/gallery";
-  const directoryHref = lang === "zh" ? "/zh" : "/";
+  const galleryHomeHref = lang === "zh" ? "/zh" : "/";
+  const directoryHref = lang === "zh" ? "/zh/directory" : "/directory";
   const isGallery = activeTab === "gallery";
 
   return (

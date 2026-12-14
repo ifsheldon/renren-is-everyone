@@ -25,7 +25,7 @@ type Props = {
 
 export function WorkDetailView({ work, tree, related, lang }: Props) {
   const meta = CATEGORY_META[work.category];
-  const galleryHome = lang === "zh" ? "/zh/gallery" : "/gallery";
+  const galleryHome = lang === "zh" ? "/zh" : "/";
   const fileBase = lang === "zh" ? "/zh/file" : "/file";
   const directoryHref = `${fileBase}/${work.relPath
     .split("/")

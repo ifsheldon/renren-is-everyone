@@ -37,7 +37,7 @@ export function SubtitleReaderView({
   const parentSegments = segments.slice(0, -1);
   const parentPath = parentSegments.join("/");
   const fileBase = lang === "zh" ? "/zh/file" : "/file";
-  const dirRoot = lang === "zh" ? "/zh" : "/";
+  const dirRoot = lang === "zh" ? "/zh/directory" : "/directory";
   const encodedFull = encodePathSegments(relativePath);
   const backHref = parentPath
     ? `${fileBase}/${encodePathSegments(parentPath)}`

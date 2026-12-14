@@ -22,9 +22,9 @@ export async function DirectoryPageView({
 }: Props) {
   const isRoot = currentPath === "";
   const encodedPath = encodePathSegments(currentPath);
-  const topBarPath = isRoot ? "/" : `/file/${encodedPath}`;
+  const topBarPath = isRoot ? "/directory" : `/file/${encodedPath}`;
   const fileBase = lang === "zh" ? "/zh/file" : "/file";
-  const dirRoot = lang === "zh" ? "/zh" : "/";
+  const dirRoot = lang === "zh" ? "/zh/directory" : "/directory";
   const galleryHome = lang === "zh" ? "/zh/gallery" : "/gallery";
 
   const parentSegments = segments.slice(0, -1);
