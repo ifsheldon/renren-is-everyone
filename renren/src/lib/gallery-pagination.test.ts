@@ -2,7 +2,14 @@ import { expect, test } from "bun:test";
 import { GalleryPagination } from "./gallery-pagination";
 
 function page(id: string, page: number, total: number) {
-  return { items: [{ id }], page, total, hasMore: page < total, pageSize: 1 };
+  return {
+    snapshotId: "first",
+    items: [{ id }],
+    page,
+    total,
+    hasMore: page < total,
+    pageSize: 1,
+  };
 }
 
 test("late page two of A cannot replace or append to B, and B can load page two", async () => {
@@ -29,6 +36,7 @@ test("late page two of A cannot replace or append to B, and B can load page two"
   await list.loadMore();
   expect(calls).toEqual(["all:2", "tv:1", "tv:2"]);
   expect(list.state.data).toEqual({
+    snapshotId: "first",
     pageSize: 1,
     items: [{ id: "B1" }, { id: "B2" }],
     total: 2,
@@ -65,4 +73,20 @@ test("errors preserve page data and retry exactly the failed page", async () => 
     "shuffle:2:2",
     "shuffle:2:2",
   ]);
+});
+test("a changed snapshot with the same counts cannot append to an existing page", async () => {
+  const initial = { ...page("A1", 1, 2), snapshotId: "first" };
+  let expected: string | null = null;
+  const list = new GalleryPagination(
+    initial,
+    () => {},
+    async (params) => {
+      expected = params.get("snapshot");
+      return { ...page("B2", 2, 2), snapshotId: "second" };
+    },
+  );
+  await list.loadMore();
+  expect(list.state.status).toBe("failedMore");
+  expect(list.state.data).toEqual(initial);
+  expect(String(expected)).toBe("first");
 });

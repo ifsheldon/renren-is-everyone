@@ -8,7 +8,7 @@ type Props = {
   lang?: "en" | "zh";
 };
 
-const AGENT_PROMPT_ZH = `你现在可以检索「人人影视字幕存档（RenRen is Everyone，317,940 份中英/多语字幕）」来按片名/季集找字幕，或按经典台词反查影视作品。
+const AGENT_PROMPT_ZH = `你现在可以检索「人人影视字幕存档（RenRen is Everyone）」来按片名/季集找字幕，或按经典台词反查影视作品。
 
 优先使用零下载在线接口：
 1. Stateless MCP（免 API Key）：POST https://renren.alittlemagic.studio/api/mcp
@@ -21,7 +21,7 @@ const AGENT_PROMPT_ZH = `你现在可以检索「人人影视字幕存档（RenR
 - 拉取单集：bunx renren-sub-search --yes fetch <id_or_path> -o subtitle.ass
 注意：CLI 首次下载索引（catalog.parquet ~20 MiB，dialogue_fts.sqlite.zst ~3 GiB）前务必先征得用户同意再带 -y/--yes 参数运行。`;
 
-const AGENT_PROMPT_EN = `You can search and retrieve subtitles from the RenRen is Everyone archive (317,940 bilingual Chinese/English & multilingual subtitles) by title/season/episode or by dialogue quote.
+const AGENT_PROMPT_EN = `You can search and retrieve subtitles from the RenRen is Everyone archive by title/season/episode or by dialogue quote.
 
 Prefer zero-download online endpoints first:
 1. Stateless Streamable HTTP MCP (no API key): POST https://renren.alittlemagic.studio/api/mcp

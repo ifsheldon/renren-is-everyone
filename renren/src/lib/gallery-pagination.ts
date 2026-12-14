@@ -12,6 +12,7 @@ type Selection = {
 };
 
 type Page<T> = {
+  snapshotId: string;
   items: T[];
   total: number;
   page: number;
@@ -94,6 +95,7 @@ export class GalleryPagination<T extends { id: string }> {
     const params = new URLSearchParams({
       category,
       sort,
+      snapshot: data.snapshotId,
       page: String(page),
       pageSize: String(data.pageSize),
     });
@@ -112,6 +114,7 @@ export class GalleryPagination<T extends { id: string }> {
       if (signal.aborted) return;
       const items = page === 1 ? next.items : [...data.items, ...next.items];
       if (
+        next.snapshotId !== data.snapshotId ||
         next.page !== page ||
         (page > 1 && next.total !== data.total) ||
         items.length > next.total ||

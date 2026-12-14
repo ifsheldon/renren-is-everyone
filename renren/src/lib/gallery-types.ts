@@ -1,3 +1,5 @@
+import type { ArchivePath } from "./subtitle-path";
+
 export type WorkCategory =
   "tv" | "movies" | "animation" | "documentaries" | "variety" | "courses";
 
@@ -25,10 +27,10 @@ export interface GalleryWork {
   id: string;
   category: WorkCategory;
   slug: string;
-  relPath: string;
+  relPath: ArchivePath;
   titleZh: string;
   titleEn: string;
-  originalTitle?: string;
+  originalTitle?: string | null;
   aliases?: string[];
   year: number | null;
   endYear?: number | null;
@@ -41,8 +43,8 @@ export interface GalleryWork {
   posterPath: string | null;
   backdropPath: string | null;
   voteAverage: number | null;
-  tmdbType?: "movie" | "tv";
-  tmdbId?: number;
+  tmdbType?: "movie" | "tv" | null;
+  tmdbId?: number | null;
   imdbId?: string | null;
   seasonCount: number;
   subtitleCount: number;
@@ -52,6 +54,7 @@ export interface GalleryWork {
 }
 
 export interface GalleryDataset {
+  snapshotId: string;
   generatedAt: string;
   totalArchiveWorks: number;
   totalArchiveSubtitles: number;
@@ -69,6 +72,7 @@ export const GALLERY_SORT_KEYS = [
 export type GallerySortKey = (typeof GALLERY_SORT_KEYS)[number];
 
 export interface GalleryPageResponse {
+  snapshotId: string;
   items: GalleryWork[];
   total: number;
   page: number;
@@ -90,8 +94,9 @@ export interface SubtitleLanguageInfo {
 }
 
 export interface SubtitleFileMeta {
+  id: string;
   name: string;
-  relPath: string;
+  relPath: ArchivePath;
   ext: string;
   langCode: SubtitleLanguageCode;
   langLabelZh: string;

@@ -32,7 +32,7 @@ export function DownloadInfo({ lang = "en" }: Props) {
   const title = isZh ? "数据集与批量下载指南" : "Dataset & Bulk Download Guide";
   const subtitle = isZh
     ? "支持 Hugging Face Parquet/DuckDB、CLI 单集按需拉取，以及 Resilio Sync 全量同步。"
-    : "Access all 317,940 subtitles via Hugging Face Parquet/DuckDB, CLI Range fetch, or Resilio Sync.";
+    : "Access the subtitles via Hugging Face Parquet/DuckDB, CLI Range fetch, or Resilio Sync.";
   const copyLabel = isZh ? "复制" : "Copy";
   const copiedLabel = isZh ? "已复制" : "Copied";
 

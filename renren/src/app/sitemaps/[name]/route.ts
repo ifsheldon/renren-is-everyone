@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { SearchIndexUnavailableError } from "@/lib/search";
+import { SearchIndexUnavailableError } from "@/lib/database";
+import { GalleryUnavailableError } from "@/lib/gallery";
 import {
   getCoreSitemapXml,
   getFilesSitemapXml,
@@ -27,19 +28,11 @@ export async function GET(
     });
   }
 
-  if (target.kind === "core") {
-    const xml = await getCoreSitemapXml();
-    return new NextResponse(xml, {
-      status: 200,
-      headers: {
-        "Content-Type": "application/xml; charset=utf-8",
-        "Cache-Control": SITEMAP_CACHE_CONTROL,
-      },
-    });
-  }
-
   try {
-    const xml = await getFilesSitemapXml(target.index);
+    const xml =
+      target.kind === "core"
+        ? await getCoreSitemapXml()
+        : await getFilesSitemapXml(target.index);
     if (xml === null) {
       return new NextResponse("Not Found", {
         status: 404,
@@ -54,8 +47,11 @@ export async function GET(
       },
     });
   } catch (err) {
-    if (err instanceof SearchIndexUnavailableError) {
-      return new NextResponse("Search index unavailable", {
+    if (
+      err instanceof SearchIndexUnavailableError ||
+      err instanceof GalleryUnavailableError
+    ) {
+      return new NextResponse("Sitemap data unavailable", {
         status: 503,
         headers: { "Cache-Control": "no-store" },
       });

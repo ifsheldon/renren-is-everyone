@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import {
   GALLERY_SORT_KEYS,
   type GallerySortKey,
+  GalleryUnavailableError,
   isValidCategory,
   queryGalleryWorks,
 } from "@/lib/gallery";
@@ -72,17 +73,32 @@ export async function GET(request: Request): Promise<NextResponse> {
     );
   }
 
-  const result = await queryGalleryWorks({
-    category,
-    q,
-    sort,
-    seed,
-    page,
-    pageSize,
-  });
+  try {
+    const result = await queryGalleryWorks({
+      category,
+      q,
+      sort,
+      seed,
+      page,
+      pageSize,
+    });
 
-  return NextResponse.json(result, {
-    status: 200,
-    headers: { "Cache-Control": CACHE_CONTROL },
-  });
+    const requested = url.searchParams.get("snapshot");
+    if (requested !== null && requested !== result.snapshotId) {
+      throw new GalleryUnavailableError(
+        "The requested gallery snapshot has changed",
+      );
+    }
+    return NextResponse.json(result, {
+      status: 200,
+      headers: { "Cache-Control": CACHE_CONTROL },
+    });
+  } catch (error) {
+    if (!(error instanceof GalleryUnavailableError)) throw error;
+    console.error("Gallery unavailable", error.message);
+    return NextResponse.json(
+      { error: "Gallery temporarily unavailable" },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
+    );
+  }
 }

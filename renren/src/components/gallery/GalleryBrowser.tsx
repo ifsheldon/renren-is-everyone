@@ -87,7 +87,7 @@ export function GalleryBrowser({ heroPool, initialPage, lang }: Props) {
               className="h-1.5 w-1.5 rounded-full bg-[var(--gallery-accent-warm)]"
               aria-hidden="true"
             />
-            {totalCatalogWorks >= 1000
+            {totalCatalogWorks === initialPage.totalArchiveWorks
               ? lang === "zh"
                 ? `全库馆藏 ${totalCatalogWorks.toLocaleString()} 部作品 · ${totalArchiveSubtitles.toLocaleString()} 份字幕`
                 : `Full Archive ${totalCatalogWorks.toLocaleString()} Works · ${totalArchiveSubtitles.toLocaleString()} Subtitles`
@@ -396,7 +396,7 @@ export function GalleryBrowser({ heroPool, initialPage, lang }: Props) {
             <p className="mt-2 text-sm text-[var(--gallery-text-secondary)]">
               {lang === "zh"
                 ? "试试重置筛选，或通过全库搜索按字幕文件名与台词全文查找。"
-                : "Reset filters or search all 317,940 subtitle files and dialogue quotes."}
+                : "Reset filters or search all subtitle files and dialogue quotes."}
             </p>
             <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
               <button

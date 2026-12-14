@@ -1,17 +1,31 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { GET as galleryApiGet } from "@/app/api/gallery/route";
+import { closeIndex } from "./database";
 import {
   detectSubtitleLanguage,
+  findGalleryWorkByRelPath,
   getGalleryWork,
+  getWorkSubtitleTree,
   parseSeasonEpisode,
   queryGalleryWorks,
   resetGalleryCacheForTest,
-  resolveSafeSubtitlePath,
 } from "./gallery";
+import type {
+  GalleryDataset,
+  GalleryWork,
+  WorkCategory,
+} from "./gallery-types";
 import { encodePathSegments, isLetterBucketList } from "./subtitle-meta";
+import { parseArchivePath, resolveSafeSubtitlePath } from "./subtitle-path";
+
+function temporaryDirectory() {
+  const root = path.resolve("../.search-work");
+  fs.mkdirSync(root, { recursive: true });
+  return fs.mkdtempSync(path.join(root, "gallery-test-"));
+}
 
 describe("detectSubtitleLanguage", () => {
   test("prioritizes explicit bilingual tracks", () => {
@@ -74,7 +88,7 @@ describe("parseSeasonEpisode", () => {
 
 describe("resolveSafeSubtitlePath", () => {
   test("allows valid nested file and rejects traversal or dotfiles", async () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "renren-test-"));
+    const tmpRoot = temporaryDirectory();
     const movieDir = path.join(tmpRoot, "movies", "P", "pulp-fiction-1994");
     fs.mkdirSync(movieDir, { recursive: true });
     const subFile = path.join(movieDir, "sample.ass");
@@ -137,143 +151,344 @@ describe("subtitle-meta helpers", () => {
   });
 });
 
-describe("paginated gallery catalog and /api/gallery", () => {
-  test("filters, converts Traditional->Simplified queries, sorts, paginates, and rejects invalid API params", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "renren-gal-test-"));
-    const catalogPath = path.join(tmpDir, "gallery-catalog.json");
-    const prevPath = process.env.GALLERY_DATA_PATH;
+function release(
+  category: WorkCategory,
+  folder: string,
+  slug: string,
+  year: number,
+  subtitleCount: number,
+  seasonCount = 0,
+): GalleryWork {
+  const id = parseArchivePath([category, ...folder.split("/")]);
+  if (!id) throw new Error("Bad fixture directory");
+  return {
+    id,
+    category,
+    relPath: id,
+    slug,
+    year,
+    subtitleCount,
+    seasonCount,
+    titleZh: slug === "breaking-bad" ? "绝命毒师" : slug,
+    titleEn: slug,
+    genresEn: [],
+    genresZh: [],
+    originCountries: [],
+    overviewEn: null,
+    overviewZh: null,
+    posterPath: null,
+    backdropPath: null,
+    voteAverage: null,
+    fetchedAt: "2026-12-15T00:00:00Z",
+  };
+}
 
-    fs.writeFileSync(
-      catalogPath,
-      JSON.stringify({
-        generatedAt: "2026-12-14T00:00:00Z",
-        totalArchiveWorks: 3,
-        totalArchiveSubtitles: 420,
-        works: [
-          {
-            id: "tv/breaking-bad",
-            category: "tv",
-            slug: "breaking-bad",
-            relPath: "tv/B/breaking-bad",
-            titleZh: "绝命毒师",
-            titleEn: "Breaking Bad",
-            originalTitle: "Breaking Bad",
-            aliases: ["制毒师"],
-            year: 2008,
-            genresZh: ["犯罪"],
-            genresEn: ["Crime"],
-            originCountries: ["US"],
-            overviewZh: null,
-            overviewEn: null,
-            posterPath: "/poster-bb.jpg",
-            backdropPath: "/back-bb.jpg",
-            voteAverage: 9.5,
-            seasonCount: 5,
-            subtitleCount: 250,
-            fetchedAt: "2026-12-14T00:00:00Z",
-          },
-          {
-            id: "movies/pulp-fiction-1994",
-            category: "movies",
-            slug: "pulp-fiction-1994",
-            relPath: "movies/P/pulp-fiction-1994",
-            titleZh: "低俗小说",
-            titleEn: "Pulp Fiction",
-            year: 1994,
-            genresZh: ["剧情"],
-            genresEn: ["Drama"],
-            originCountries: ["US"],
-            overviewZh: null,
-            overviewEn: null,
-            posterPath: "/poster-pf.jpg",
-            backdropPath: null,
-            voteAverage: 8.9,
-            seasonCount: 1,
-            subtitleCount: 10,
-            fetchedAt: "2026-12-14T00:00:00Z",
-          },
-          {
-            id: "tv/friends",
-            category: "tv",
-            slug: "friends",
-            relPath: "tv/F/friends",
-            titleZh: "老友记",
-            titleEn: "Friends",
-            year: 1994,
-            genresZh: ["喜剧"],
-            genresEn: ["Comedy"],
-            originCountries: ["US"],
-            overviewZh: null,
-            overviewEn: null,
-            posterPath: null,
-            backdropPath: null,
-            voteAverage: 8.4,
-            seasonCount: 10,
-            subtitleCount: 160,
-            fetchedAt: "2026-12-14T00:00:00Z",
-          },
-        ],
-      }),
-      "utf-8",
-    );
+const series = release("tv", "B/breaking-bad", "breaking-bad", 2008, 3, 1);
+const first = release("movies", "L/collection/1994-lion", "lion-1994", 1994, 2);
+const second = release(
+  "movies",
+  "L/collection/2019-lion",
+  "lion-2019",
+  2019,
+  1,
+);
+const course = release("courses", "intro", "intro", 2020, 1);
 
-    try {
-      resetGalleryCacheForTest();
-      process.env.GALLERY_DATA_PATH = catalogPath;
-
-      const found = await getGalleryWork("tv", "breaking-bad");
-      expect(found?.titleEn).toBe("Breaking Bad");
-
-      const page1 = await queryGalleryWorks({ page: 1, pageSize: 2 });
-      expect(page1.total).toBe(3);
-      expect(page1.hasMore).toBe(true);
-      expect(page1.items.map((w) => w.slug)).toEqual([
-        "breaking-bad",
-        "pulp-fiction-1994",
-      ]);
-
-      const chtQuery = await queryGalleryWorks({ q: "絕命毒師" });
-      expect(chtQuery.total).toBe(1);
-      expect(chtQuery.items[0]?.slug).toBe("breaking-bad");
-
-      const tvBySubs = await queryGalleryWorks({
-        category: "tv",
-        sort: "subtitles",
-      });
-      expect(tvBySubs.items.map((w) => w.slug)).toEqual([
-        "breaking-bad",
-        "friends",
-      ]);
-
-      const shuffleA = await queryGalleryWorks({ sort: "shuffle", seed: 7 });
-      const shuffleB = await queryGalleryWorks({ sort: "shuffle", seed: 7 });
-      expect(shuffleA.items.map((w) => w.id)).toEqual(
-        shuffleB.items.map((w) => w.id),
+async function withGallery(
+  run: (catalog: GalleryDataset, file: string, dbPath: string) => Promise<void>,
+) {
+  const root = temporaryDirectory();
+  const file = path.join(root, "gallery-catalog.json");
+  const dbPath = path.join(root, "subtitles.sqlite");
+  const previousCatalog = process.env.GALLERY_DATA_PATH;
+  const previousDb = process.env.SUBTITLE_DB_PATH;
+  const catalog = {
+    snapshotId: "a".repeat(64),
+    generatedAt: "2026-12-15T00:00:00Z",
+    totalArchiveWorks: 4,
+    totalArchiveSubtitles: 8,
+    works: [series, first, second, course],
+  };
+  const db = new Database(dbPath);
+  try {
+    db.exec(`
+      PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
+      CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);
+      CREATE TABLE releases(release_id TEXT PRIMARY KEY,category TEXT,route_slug TEXT);
+      CREATE TABLE files(id TEXT PRIMARY KEY,path TEXT,release_id TEXT,season INTEGER,episode INTEGER,ext TEXT,size_bytes INTEGER);
+    `);
+    db.run("INSERT INTO metadata VALUES ('snapshot_id',?)", catalog.snapshotId);
+    for (const work of catalog.works)
+      db.run(
+        "INSERT INTO releases VALUES (?,?,?)",
+        work.id,
+        work.category,
+        work.slug,
       );
-
-      const okResp = await galleryApiGet(
-        new Request("http://localhost/api/gallery?category=movies&sort=rating"),
+    function subtitle(
+      id: string,
+      release: GalleryWork | null,
+      relative: string,
+      season: number | null = null,
+      episode: number | null = null,
+    ) {
+      db.run(
+        "INSERT INTO files VALUES (?,?,?,?,?,?,?)",
+        id,
+        `${release?.id ?? "other"}/${relative}`,
+        release?.id ?? null,
+        season,
+        episode,
+        path.extname(relative),
+        12,
       );
-      expect(okResp.status).toBe(200);
-      expect(okResp.headers.get("cache-control")).toContain("s-maxage=3600");
-
-      const badCat = await galleryApiGet(
-        new Request("http://localhost/api/gallery?category=invalid"),
-      );
-      expect(badCat.status).toBe(400);
-
-      const badPage = await galleryApiGet(
-        new Request("http://localhost/api/gallery?page=0"),
-      );
-      expect(badPage.status).toBe(400);
-    } finally {
-      resetGalleryCacheForTest();
-      if (prevPath === undefined) {
-        delete process.env.GALLERY_DATA_PATH;
-      } else {
-        process.env.GALLERY_DATA_PATH = prevPath;
-      }
-      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-  });
+    subtitle("A", first, "feature.ass");
+    subtitle("B", first, "image.sup");
+    subtitle("C", second, "feature.ass");
+    subtitle("D", series, "episode.202.english.srt", 2, 2);
+    subtitle("E", series, "misleading.S01E06.ass", 2, 2);
+    subtitle("F", series, "special.S04E01.ass", 0, 1);
+    subtitle("G", course, "03.intro.srt");
+    subtitle("H", null, "loose.srt");
+    db.close();
+    fs.writeFileSync(file, JSON.stringify(catalog));
+    process.env.GALLERY_DATA_PATH = file;
+    process.env.SUBTITLE_DB_PATH = dbPath;
+    await run(catalog, file, dbPath);
+  } finally {
+    resetGalleryCacheForTest();
+    closeIndex();
+    if (previousCatalog === undefined) delete process.env.GALLERY_DATA_PATH;
+    else process.env.GALLERY_DATA_PATH = previousCatalog;
+    if (previousDb === undefined) delete process.env.SUBTITLE_DB_PATH;
+    else process.env.SUBTITLE_DB_PATH = previousDb;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+describe("indexed gallery", () => {
+  test("a release owns only its own files, including download-only tracks", () =>
+    withGallery(async () => {
+      const film = await getGalleryWork("movies", "lion-1994");
+      if (!film) throw new Error("Missing release");
+      const tree = await getWorkSubtitleTree(film);
+      expect(tree.totalFiles).toBe(2);
+      expect(
+        tree.seasons
+          .flatMap((s) => s.episodes.flatMap((e) => e.files.map((f) => f.id)))
+          .sort(),
+      ).toEqual(["A", "B"]);
+      expect((await findGalleryWorkByRelPath(second.id))?.slug).toBe(
+        "lion-2019",
+      );
+      expect(await findGalleryWorkByRelPath("movies/L/collection")).toBeNull();
+      expect(await getGalleryWork("movies", "lion")).toBeNull();
+    }));
+
+  test("indexed episodes override filenames, season zero stays separate, unnumbered lectures use their filename", () =>
+    withGallery(async () => {
+      const tv = await getGalleryWork("tv", "breaking-bad");
+      const intro = await getGalleryWork("courses", "intro");
+      if (!tv || !intro) throw new Error("Missing TV or course");
+      const tree = await getWorkSubtitleTree(tv);
+      expect(tv.seasonCount).toBe(1);
+      expect(tree.seasons.map((s) => s.seasonKey)).toEqual(["S02", "S00"]);
+      expect(tree.seasons[0].episodes[0].episodeNumber).toBe(2);
+      expect(tree.seasons[0].episodes[0].files.map((f) => f.id).sort()).toEqual(
+        ["D", "E"],
+      );
+      expect(tree.seasons[1].labelEn).toBe("Specials");
+      expect(tree.seasons[1].episodes[0].files[0].id).toBe("F");
+      expect(
+        (await getWorkSubtitleTree(intro)).seasons[0].episodes[0].episodeKey,
+      ).toBe("L03");
+    }));
+
+  test("normalizes Traditional Chinese, sorts, paginates and validates API parameters", () =>
+    withGallery(async () => {
+      const page = await queryGalleryWorks({ pageSize: 2 });
+      expect(page.hasMore).toBe(true);
+      expect(page.totalArchiveSubtitles).toBe(8);
+      expect(page.items.map((w) => w.slug)).toEqual([
+        "breaking-bad",
+        "lion-1994",
+      ]);
+      expect(
+        (await queryGalleryWorks({ q: "絕命毒師" })).items.map((w) => w.id),
+      ).toEqual([series.id]);
+      expect(
+        (
+          await queryGalleryWorks({ category: "movies", sort: "newest" })
+        ).items.map((w) => w.year),
+      ).toEqual([2019, 1994]);
+      const shuffle = async () =>
+        (await queryGalleryWorks({ sort: "shuffle", seed: 7 })).items.map(
+          (w) => w.id,
+        );
+      expect(await shuffle()).toEqual(await shuffle());
+      const get = (qs: string) =>
+        galleryApiGet(new Request(`http://localhost/api/gallery?${qs}`));
+      const response = await get("category=movies&sort=rating");
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toContain("s-maxage=3600");
+      expect((await get("page=0")).status).toBe(400);
+      expect((await get("category=invalid")).status).toBe(400);
+    }));
+
+  test("missing, malformed, partial, or inconsistent catalogs never produce cacheable results", () =>
+    withGallery(async (catalog, file) => {
+      const get = () =>
+        galleryApiGet(new Request("http://localhost/api/gallery"));
+      expect((await get()).status).toBe(200);
+      for (const invalid of [
+        "{",
+        { ...catalog, snapshotId: "other" },
+        { ...catalog, totalArchiveSubtitles: 7 },
+        { ...catalog, works: [series] },
+        { ...catalog, works: [series, first, first, course] },
+        {
+          ...catalog,
+          works: [series, first, { ...second, slug: first.slug }, course],
+        },
+        {
+          ...catalog,
+          works: [
+            series,
+            { ...first, relPath: "movies/L/collection" },
+            second,
+            course,
+          ],
+        },
+        {
+          ...catalog,
+          works: [{ ...series, seasonCount: 2 }, first, second, course],
+        },
+        {
+          ...catalog,
+          works: [series, { ...first, subtitleCount: 1 }, second, course],
+        },
+        {
+          ...catalog,
+          works: [{ ...series, genresZh: "bad" }, first, second, course],
+        },
+        {
+          ...catalog,
+          works: [
+            series,
+            {
+              ...first,
+              featuredQuote: {
+                zh: "台词",
+                en: "quote",
+                sourceFile: `${second.id}/feature.ass`,
+              },
+            },
+            second,
+            course,
+          ],
+        },
+        null,
+      ]) {
+        if (invalid === null) fs.unlinkSync(file);
+        else
+          fs.writeFileSync(
+            file,
+            typeof invalid === "string" ? invalid : JSON.stringify(invalid),
+          );
+        const response = await get();
+        expect(response.status).toBe(503);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+      }
+    }));
+
+  test("a database swap invalidates the cached gallery even when JSON is unchanged", () =>
+    withGallery(async (_catalog, _file, dbPath) => {
+      const get = () =>
+        galleryApiGet(new Request("http://localhost/api/gallery"));
+      expect((await get()).status).toBe(200);
+      const next = `${dbPath}.new`;
+      fs.copyFileSync(dbPath, next);
+      const replacement = new Database(next);
+      replacement.exec("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;");
+      replacement.run("UPDATE metadata SET value = 'different'");
+      replacement.close();
+      fs.renameSync(next, dbPath);
+      expect((await get()).status).toBe(503);
+    }));
 });
+test("stale page requests fail uncached and only explicit development pilots may omit releases", () =>
+  withGallery(async (catalog, file) => {
+    const get = (suffix = "") =>
+      galleryApiGet(new Request(`http://localhost/api/gallery${suffix}`));
+    const stale = await get("?snapshot=earlier");
+    expect(stale.status).toBe(503);
+    expect(stale.headers.get("cache-control")).toBe("no-store");
+    const pilot = path.join(path.dirname(file), "gallery-pilot.json");
+    fs.writeFileSync(pilot, JSON.stringify({ ...catalog, works: [series] }));
+    fs.unlinkSync(file);
+    expect((await get()).status).toBe(503);
+    process.env.GALLERY_DATA_PATH = pilot;
+    const response = await get();
+    expect(response.status).toBe(200);
+    const data = await response.json();
+    expect(data.total).toBe(1);
+    expect(data.snapshotId).toBe(catalog.snapshotId);
+  }));
+
+test("English and Chinese pages render current totals, release links, and localized outages", () =>
+  withGallery(async (_catalog, file) => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { DirectoryPageView } = await import(
+      "@/components/DirectoryPageView"
+    );
+    for (const [lang, home, detail, search] of [
+      [
+        "en",
+        await import("@/app/page"),
+        await import("@/app/gallery/[category]/[slug]/page"),
+        await import("@/app/search/page"),
+      ],
+      [
+        "zh",
+        await import("@/app/zh/page"),
+        await import("@/app/zh/gallery/[category]/[slug]/page"),
+        await import("@/app/zh/search/page"),
+      ],
+    ] as const) {
+      const root = renderToStaticMarkup(
+        await DirectoryPageView({ files: [], lang }),
+      );
+      const hits = renderToStaticMarkup(
+        await search.default({ searchParams: Promise.resolve({}) }),
+      );
+      for (const html of [root, hits]) {
+        expect(html).toContain(lang === "en" ? "4 releases" : "4 部作品");
+        expect(html).toContain(lang === "en" ? "8 subtitles" : "8 份字幕");
+      }
+      const nested = renderToStaticMarkup(
+        await DirectoryPageView({
+          files: [],
+          lang,
+          currentPath: first.id,
+          segments: first.id.split("/"),
+        }),
+      );
+      expect(nested).toContain(
+        `href="${lang === "en" ? "" : "/zh"}/gallery/movies/lion-1994"`,
+      );
+      const backup = fs.readFileSync(file);
+      fs.unlinkSync(file);
+      const missing =
+        lang === "en" ? "Gallery temporarily unavailable" : "画廊暂时不可用";
+      expect(renderToStaticMarkup(await home.default())).toContain(missing);
+      const params = Promise.resolve({ category: "movies", slug: "lion-1994" });
+      expect(renderToStaticMarkup(await detail.default({ params }))).toContain(
+        missing,
+      );
+      expect((await detail.generateMetadata({ params })).title).toContain(
+        missing,
+      );
+      fs.writeFileSync(file, backup);
+    }
+  }));

@@ -13,6 +13,7 @@ import {
   searchParamsFor,
   updateSearch,
 } from "@/lib/search-params";
+import { buildFileUrl } from "@/lib/subtitle-meta";
 import { CATEGORY_META } from "./gallery/categoryMeta";
 import { ArrowRightIcon, CloseIcon, SearchIcon } from "./gallery/GalleryIcons";
 
@@ -57,13 +58,6 @@ function formatSize(bytes: number): string {
     return `${Math.round(bytes / 1024)} KB`;
   }
   return `${bytes} B`;
-}
-
-function localizeFileHref(fileUrl: string, lang: "en" | "zh"): string {
-  if (fileUrl.startsWith("/api/")) {
-    return fileUrl;
-  }
-  return lang === "zh" ? `/zh${fileUrl}` : fileUrl;
 }
 
 /**
@@ -213,8 +207,8 @@ export function SearchExperience({
             }}
             placeholder={
               lang === "zh"
-                ? "搜索全库 5,810 部片名、317,940 份字幕，或输入经典台词反查…"
-                : "Search 5,810 titles, 317,940 subtitles, or dialogue quotes (e.g. winter is coming)…"
+                ? "搜索片名、字幕文件或台词…"
+                : "Search titles, subtitle files, or dialogue…"
             }
             aria-label={
               lang === "zh" ? "全库检索输入框" : "Archive search query"
@@ -417,9 +411,10 @@ export function SearchExperience({
               const catMeta = isValidCategory(match.category)
                 ? CATEGORY_META[match.category]
                 : null;
-              const workHref = isValidCategory(match.category)
-                ? `${galleryBase}/${match.category}/${encodeURIComponent(match.slug)}`
-                : null;
+              const workHref =
+                match.gallerySlug && isValidCategory(match.category)
+                  ? `${galleryBase}/${match.category}/${encodeURIComponent(match.gallerySlug)}`
+                  : null;
               const segments = splitQuoteSnippet(match.snippet);
 
               return (
@@ -489,7 +484,7 @@ export function SearchExperience({
                       {match.files.slice(0, 3).map((file) => (
                         <Link
                           key={file.id}
-                          href={localizeFileHref(file.fileUrl, lang)}
+                          href={buildFileUrl(file.path, lang)}
                           onClick={onNavigate}
                           className="inline-flex items-center gap-1.5 rounded-full border border-[var(--gallery-border)] bg-[var(--gallery-bg-card)] px-2.5 py-1 font-mono text-[11px] text-[var(--gallery-text-secondary)] transition-colors hover:border-[var(--gallery-accent-warm)]/45 hover:text-[var(--gallery-text-primary)]"
                         >
@@ -528,9 +523,10 @@ export function SearchExperience({
               const catMeta = isValidCategory(item.category)
                 ? CATEGORY_META[item.category]
                 : null;
-              const workHref = isValidCategory(item.category)
-                ? `${galleryBase}/${item.category}/${encodeURIComponent(item.slug)}`
-                : null;
+              const workHref =
+                item.gallerySlug && isValidCategory(item.category)
+                  ? `${galleryBase}/${item.category}/${encodeURIComponent(item.gallerySlug)}`
+                  : null;
 
               return (
                 <div
@@ -581,7 +577,7 @@ export function SearchExperience({
                       {formatSize(item.sizeBytes)}
                     </span>
                     <Link
-                      href={localizeFileHref(item.fileUrl, lang)}
+                      href={buildFileUrl(item.path, lang)}
                       onClick={onNavigate}
                       className="inline-flex items-center gap-1 rounded-full border border-[var(--gallery-border)] bg-[var(--gallery-bg-card)] px-3 py-1 text-xs font-medium text-[var(--gallery-text-primary)] transition-colors hover:border-[var(--gallery-accent-warm)]/45"
                     >

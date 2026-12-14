@@ -1,6 +1,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import type { GalleryWork, WorkSubtitleTree } from "@/lib/gallery";
+import { encodePathSegments } from "@/lib/subtitle-meta";
 import {
   CATEGORY_META,
   formatSeasonCount,
@@ -27,10 +28,7 @@ export function WorkDetailView({ work, tree, related, lang }: Props) {
   const meta = CATEGORY_META[work.category];
   const galleryHome = lang === "zh" ? "/zh" : "/";
   const fileBase = lang === "zh" ? "/zh/file" : "/file";
-  const directoryHref = `${fileBase}/${work.relPath
-    .split("/")
-    .map((s) => encodeURIComponent(s))
-    .join("/")}`;
+  const directoryHref = `${fileBase}/${encodePathSegments(work.relPath)}`;
 
   const primaryTitle = lang === "zh" ? work.titleZh : work.titleEn;
   const secondaryTitle = lang === "zh" ? work.titleEn : work.titleZh;
@@ -245,12 +243,7 @@ export function WorkDetailView({ work, tree, related, lang }: Props) {
                   {
                     key: "subtitles",
                     node: (
-                      <span>
-                        {formatSubtitleCount(
-                          tree.totalFiles || work.subtitleCount,
-                          lang,
-                        )}
-                      </span>
+                      <span>{formatSubtitleCount(tree.totalFiles, lang)}</span>
                     ),
                   },
                 ]

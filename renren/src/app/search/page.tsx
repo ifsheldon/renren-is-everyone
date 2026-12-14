@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { archiveSummary } from "@/components/gallery/GalleryPages";
 import { GalleryTopBar } from "@/components/gallery/GalleryTopBar";
 import { SearchExperience } from "@/components/SearchExperience";
 import {
@@ -12,7 +13,7 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
   title: "Search Archive & Dialogue — RenRen is Everyone",
   description:
-    "Search all 5,810 works, 317,940 subtitle files, and full-text dialogue across the RenRen is Everyone archive.",
+    "Search titles, subtitle files, and full-text dialogue across the RenRen is Everyone archive.",
 };
 
 type Props = { searchParams: Promise<RawSearchParams> };
@@ -30,6 +31,9 @@ export default async function SearchPage({ searchParams }: Props) {
           <p className="text-sm text-[var(--gallery-text-secondary)]">
             Look up any title, season/episode, file track, or reverse-search a
             movie/TV work from a remembered dialogue line.
+          </p>
+          <p className="font-mono text-xs tabular-nums text-[var(--gallery-text-muted)]">
+            {await archiveSummary("en")}
           </p>
         </div>
 

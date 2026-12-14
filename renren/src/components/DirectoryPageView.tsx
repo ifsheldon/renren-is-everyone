@@ -1,10 +1,14 @@
 import Link from "next/link";
 import type { FileEntry } from "@/lib/files";
-import { findGalleryWorkByRelPath } from "@/lib/gallery";
+import {
+  findGalleryWorkByRelPath,
+  GalleryUnavailableError,
+} from "@/lib/gallery";
 import { encodePathSegments } from "@/lib/subtitle-meta";
 import { FileExplorer } from "./FileExplorer";
 import { getDirectoryDisplayName } from "./gallery/categoryMeta";
 import { ArrowLeftIcon, ArrowRightIcon } from "./gallery/GalleryIcons";
+import { archiveSummary } from "./gallery/GalleryPages";
 import { GalleryTopBar } from "./gallery/GalleryTopBar";
 
 type Props = {
@@ -35,7 +39,10 @@ export async function DirectoryPageView({
 
   const matchingWork = isRoot
     ? null
-    : await findGalleryWorkByRelPath(currentPath);
+    : await findGalleryWorkByRelPath(currentPath).catch((error) => {
+        if (!(error instanceof GalleryUnavailableError)) throw error;
+        return null;
+      });
 
   const currentSegment = segments[segments.length - 1] ?? currentPath;
   const currentTitle = isRoot
@@ -63,9 +70,7 @@ export async function DirectoryPageView({
                   className="h-1.5 w-1.5 rounded-full bg-[var(--gallery-accent-subtitle)]"
                   aria-hidden="true"
                 />
-                {lang === "zh"
-                  ? "全库 5,810 部作品 · 317,906 份公开字幕档案"
-                  : "5,810 Works · 317,906 Preserved Subtitles"}
+                {await archiveSummary(lang)}
               </span>
               <h1 className="font-display text-3xl leading-tight tracking-tight text-[var(--gallery-text-primary)] sm:text-5xl">
                 {currentTitle}

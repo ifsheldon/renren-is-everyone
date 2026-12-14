@@ -1,7 +1,5 @@
 import type { Metadata } from "next";
-import { GalleryBrowser } from "@/components/gallery/GalleryBrowser";
-import { GalleryTopBar } from "@/components/gallery/GalleryTopBar";
-import { getGalleryHomeBootstrap } from "@/lib/gallery";
+import { galleryHome } from "@/components/gallery/GalleryPages";
 
 export const dynamic = "force-dynamic";
 
@@ -12,12 +10,5 @@ export const metadata: Metadata = {
 };
 
 export default async function Home() {
-  const { heroPool, initialPage } = await getGalleryHomeBootstrap(48);
-
-  return (
-    <div className="min-h-screen bg-[var(--gallery-bg-canvas)] text-[var(--gallery-text-primary)]">
-      <GalleryTopBar lang="en" currentPath="/" />
-      <GalleryBrowser heroPool={heroPool} initialPage={initialPage} lang="en" />
-    </div>
-  );
+  return galleryHome("en");
 }

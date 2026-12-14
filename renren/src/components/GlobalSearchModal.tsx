@@ -73,8 +73,8 @@ export function GlobalSearchModal({ lang }: Props) {
         }
         subtitle={
           lang === "zh"
-            ? "实时检索全部 5,810 部作品、317,940 份字幕文件与中英台词对白。"
-            : "Query all 5,810 works, 317,940 subtitle tracks, and full-text dialogue across the archive."
+            ? "检索片名、字幕文件与中英台词。"
+            : "Search titles, subtitle files, and dialogue across the archive."
         }
         closeLabel={lang === "zh" ? "关闭搜索窗口" : "Close search modal"}
       >

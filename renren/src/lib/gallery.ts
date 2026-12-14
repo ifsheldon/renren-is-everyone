@@ -1,6 +1,8 @@
-import fsSync from "node:fs";
+import type { Database } from "bun:sqlite";
+import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { getReadOnlyDbWithMeta } from "./database";
 import {
   type EpisodeGroup,
   type GalleryDataset,
@@ -13,8 +15,10 @@ import {
   type WorkCategory,
   type WorkSubtitleTree,
 } from "./gallery-types";
+import { GalleryUnavailableError, validateGallery } from "./gallery-validation";
 import { tradToSimp } from "./normalize";
 import { detectSubtitleLanguage } from "./subtitle-meta";
+import { isSubtitleName, parseArchivePath } from "./subtitle-path";
 
 export type {
   EpisodeGroup,
@@ -35,28 +39,17 @@ export {
   isValidCategory,
   WORK_CATEGORIES,
 } from "./gallery-types";
+export { GalleryUnavailableError } from "./gallery-validation";
 export { detectSubtitleLanguage } from "./subtitle-meta";
-
-const DEFAULT_SUBTITLE_DIR = path.join(
-  /*turbopackIgnore: true*/ process.cwd(),
-  "../subtitle-backup-organized",
-);
 
 const DEFAULT_GALLERY_CATALOG_PATH = path.join(
   /*turbopackIgnore: true*/ process.cwd(),
   "data/gallery-catalog.json",
 );
 
-const DEFAULT_GALLERY_DATA_PATH = path.join(
-  /*turbopackIgnore: true*/ process.cwd(),
-  "data/gallery-pilot.json",
-);
-
-const SUBTITLE_EXTENSIONS = new Set([".ass", ".srt", ".ssa", ".sub", ".vtt"]);
-
 interface DatasetCache {
-  filePath: string;
-  mtimeMs: number;
+  key: string;
+  db: Database;
   data: GalleryDataset;
   byKey: Map<string, GalleryWork>;
   byRelPath: Map<string, GalleryWork>;
@@ -68,21 +61,11 @@ interface DatasetCache {
 
 let datasetCache: DatasetCache | null = null;
 
-function getSubtitleRoot(customRoot?: string): string {
-  return customRoot ?? process.env.SUBTITLE_DIR ?? DEFAULT_SUBTITLE_DIR;
-}
-
-function getDatasetPath(): string {
-  if (process.env.GALLERY_DATA_PATH) {
-    return process.env.GALLERY_DATA_PATH;
-  }
-  if (
-    fsSync.existsSync(/*turbopackIgnore: true*/ DEFAULT_GALLERY_CATALOG_PATH)
-  ) {
-    return DEFAULT_GALLERY_CATALOG_PATH;
-  }
-  return DEFAULT_GALLERY_DATA_PATH;
-}
+let pending: {
+  key: string;
+  db: Database;
+  promise: Promise<DatasetCache>;
+} | null = null;
 
 function emptyCategoryCounts(): Record<WorkCategory, number> {
   return {
@@ -107,8 +90,8 @@ function emptyCategoryBuckets(): Record<WorkCategory, GalleryWork[]> {
 }
 
 function buildDatasetCache(
-  filePath: string,
-  mtimeMs: number,
+  key: string,
+  db: Database,
   data: GalleryDataset,
 ): DatasetCache {
   const byKey = new Map<string, GalleryWork>();
@@ -122,13 +105,9 @@ function buildDatasetCache(
   for (let i = 0; i < data.works.length; i += 1) {
     const w = data.works[i];
     byKey.set(`${w.category}/${w.slug}`, w);
-    if (w.relPath) {
-      byRelPath.set(w.relPath, w);
-    }
-    if (isValidCategory(w.category)) {
-      byCategory[w.category].push(w);
-      categoryCounts[w.category] += 1;
-    }
+    byRelPath.set(w.relPath, w);
+    byCategory[w.category].push(w);
+    categoryCounts[w.category] += 1;
     if (w.backdropPath) {
       if (w.isHeroFeatured && featuredHero.length < 30) {
         featuredHero.push(w);
@@ -158,8 +137,8 @@ function buildDatasetCache(
         : data.works.slice(0, 10);
 
   return {
-    filePath,
-    mtimeMs,
+    key,
+    db,
     data,
     byKey,
     byRelPath,
@@ -170,36 +149,76 @@ function buildDatasetCache(
   };
 }
 
-async function loadDatasetCache(): Promise<DatasetCache> {
-  const filePath = getDatasetPath();
+async function readCatalog(
+  filePath: string,
+  key: string,
+  db: Database,
+  pilot: boolean,
+) {
+  const file = await fs.open(
+    /*turbopackIgnore: true*/ filePath,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
   try {
-    const stats = await fs.stat(/*turbopackIgnore: true*/ filePath);
-    if (
-      datasetCache &&
-      datasetCache.filePath === filePath &&
-      datasetCache.mtimeMs === stats.mtimeMs
-    ) {
+    if (!(await file.stat()).isFile())
+      throw new GalleryUnavailableError(
+        "Gallery catalog must be a regular file",
+      );
+    const data: unknown = JSON.parse(await file.readFile("utf8"));
+    validateGallery(data, db, pilot);
+    return buildDatasetCache(key, db, data);
+  } finally {
+    await file.close();
+  }
+}
+
+/** Invalidate both artifacts together, including same-timestamp atomic replacements. */
+async function loadDatasetCache(): Promise<DatasetCache> {
+  const filePath =
+    process.env.GALLERY_DATA_PATH ?? DEFAULT_GALLERY_CATALOG_PATH;
+  const pilot =
+    process.env.NODE_ENV !== "production" &&
+    path.basename(filePath) === "gallery-pilot.json";
+  try {
+    const stat = await fs.lstat(/*turbopackIgnore: true*/ filePath);
+    if (!stat.isFile())
+      throw new GalleryUnavailableError(
+        "Gallery catalog must be a regular file",
+      );
+    const key = JSON.stringify([
+      filePath,
+      stat.dev,
+      stat.ino,
+      stat.size,
+      stat.mtimeMs,
+      stat.ctimeMs,
+      pilot,
+    ]);
+    const { db } = await getReadOnlyDbWithMeta();
+    if (datasetCache?.key === key && datasetCache.db === db)
       return datasetCache;
+    if (pending?.key === key && pending.db === db) return await pending.promise;
+    const promise = readCatalog(filePath, key, db, pilot);
+    pending = { key, db, promise };
+    try {
+      const cache = await promise;
+      if (pending?.promise === promise) datasetCache = cache;
+      return cache;
+    } finally {
+      if (pending?.promise === promise) pending = null;
     }
-    const raw = await fs.readFile(/*turbopackIgnore: true*/ filePath, "utf-8");
-    const parsed = JSON.parse(raw) as GalleryDataset;
-    const built = buildDatasetCache(filePath, stats.mtimeMs, parsed);
-    datasetCache = built;
-    return built;
-  } catch {
-    const fallback: GalleryDataset = {
-      generatedAt: "",
-      totalArchiveWorks: 5810,
-      totalArchiveSubtitles: 317940,
-      works: [],
-    };
-    return buildDatasetCache(filePath, 0, fallback);
+  } catch (err) {
+    if (err instanceof GalleryUnavailableError) throw err;
+    throw new GalleryUnavailableError(
+      "Cannot load the gallery and its search index",
+    );
   }
 }
 
 /** Reset cached gallery catalog state cleanly for isolated unit tests. */
 export function resetGalleryCacheForTest(): void {
   datasetCache = null;
+  pending = null;
 }
 
 /**
@@ -229,6 +248,7 @@ export async function getRelatedWorks(
   limit = 6,
 ): Promise<GalleryWork[]> {
   const cache = await loadDatasetCache();
+  assertCurrent(cache, work);
   const targetGenres = new Set(work.genresEn);
 
   const scoreCandidate = (candidate: GalleryWork): number => {
@@ -283,12 +303,9 @@ export async function getRelatedWorks(
 export async function findGalleryWorkByRelPath(
   relPath: string,
 ): Promise<GalleryWork | null> {
-  const normalized = relPath.replace(/^\/+|\/+$/g, "");
-  if (!normalized) {
-    return null;
-  }
+  if (!parseArchivePath(relPath.split("/"))) return null;
   const cache = await loadDatasetCache();
-  return cache.byRelPath.get(normalized) ?? null;
+  return cache.byRelPath.get(relPath) ?? null;
 }
 
 export interface GalleryQueryParams {
@@ -304,7 +321,13 @@ export interface GalleryQueryParams {
 export async function queryGalleryWorks(
   params: GalleryQueryParams = {},
 ): Promise<GalleryPageResponse> {
-  const cache = await loadDatasetCache();
+  return galleryPage(await loadDatasetCache(), params);
+}
+
+function galleryPage(
+  cache: DatasetCache,
+  params: GalleryQueryParams,
+): GalleryPageResponse {
   const category = params.category ?? "all";
   const sort = params.sort ?? "curated";
   const pageSize = Math.min(Math.max(params.pageSize ?? 48, 1), 96);
@@ -360,6 +383,7 @@ export async function queryGalleryWorks(
   const items = ordered.slice(start, start + pageSize);
 
   return {
+    snapshotId: cache.data.snapshotId,
     items,
     total,
     page,
@@ -378,7 +402,7 @@ export async function getGalleryHomeBootstrap(pageSize = 48): Promise<{
   initialPage: GalleryPageResponse;
 }> {
   const cache = await loadDatasetCache();
-  const initialPage = await queryGalleryWorks({ page: 1, pageSize });
+  const initialPage = galleryPage(cache, { page: 1, pageSize });
   return {
     heroPool: cache.heroPool,
     initialPage,
@@ -391,63 +415,67 @@ export async function getGalleryHomeBootstrap(pageSize = 48): Promise<{
 export function parseSeasonEpisode(
   relPathFromWork: string,
   category: WorkCategory,
+  indexedSeason: number | null = null,
+  indexedEpisode: number | null = null,
 ): {
   seasonKey: string;
   seasonNumber: number | null;
   episodeKey: string;
   episodeNumber: number | null;
 } {
-  const parts = relPathFromWork.split("/").filter(Boolean);
-  const filename = parts[parts.length - 1] ?? "";
+  let seasonNumber = indexedSeason;
+  let episodeNumber = indexedEpisode;
+  if (seasonNumber === null || episodeNumber === null) {
+    const parts = relPathFromWork.split("/").filter(Boolean);
+    const filename = parts[parts.length - 1] ?? "";
 
-  let seasonNumber: number | null = null;
-  for (const segment of parts.slice(0, -1)) {
-    const dirMatch = segment.match(/^(?:season|series|s)[-_\s.]*(\d{1,2})$/i);
-    if (dirMatch) {
-      seasonNumber = Number.parseInt(dirMatch[1], 10);
-      break;
-    }
-  }
-
-  let episodeNumber: number | null = null;
-
-  // Match S01E02 or S1E12
-  const sxeMatch = filename.match(/(?:^|[^a-z0-9])S(\d{1,2})E(\d{1,3})/i);
-  if (sxeMatch) {
-    if (seasonNumber === null) {
-      seasonNumber = Number.parseInt(sxeMatch[1], 10);
-    }
-    episodeNumber = Number.parseInt(sxeMatch[2], 10);
-  }
-
-  // Match 1x02 format
-  if (episodeNumber === null) {
-    const xMatch = filename.match(
-      /(?:^|[^a-z0-9])(\d{1,2})x(\d{1,3})(?:[^0-9]|$)/i,
-    );
-    if (xMatch) {
-      if (seasonNumber === null) {
-        seasonNumber = Number.parseInt(xMatch[1], 10);
+    for (const segment of parts.slice(0, -1)) {
+      if (seasonNumber !== null) break;
+      const dirMatch = segment.match(/^(?:season|series|s)[-_\s.]*(\d{1,2})$/i);
+      if (dirMatch) {
+        seasonNumber = Number.parseInt(dirMatch[1], 10);
+        break;
       }
-      episodeNumber = Number.parseInt(xMatch[2], 10);
     }
-  }
 
-  // Match standalone EP03 / E03 / Lecture 01 / Part 02
-  if (episodeNumber === null) {
-    const epMatch = filename.match(
-      /(?:^|[._\-\s])(?:EP|E|Lecture|Lec|Part|Session)[._\-\s]*(\d{1,3})(?:[._\-\s]|$)/i,
-    );
-    if (epMatch) {
-      episodeNumber = Number.parseInt(epMatch[1], 10);
+    // Match S01E02 or S1E12
+    const sxeMatch = filename.match(/(?:^|[^a-z0-9])S(\d{1,2})E(\d{1,3})/i);
+    if (sxeMatch) {
+      if (seasonNumber === null) {
+        seasonNumber = Number.parseInt(sxeMatch[1], 10);
+      }
+      episodeNumber ??= Number.parseInt(sxeMatch[2], 10);
     }
-  }
 
-  // For courses without explicit "Lecture N", look for leading number like "01.intro.srt"
-  if (episodeNumber === null && category === "courses") {
-    const leadNum = filename.match(/^(?:L|Lec)?0*(\d{1,3})(?:[._\-\s])/i);
-    if (leadNum) {
-      episodeNumber = Number.parseInt(leadNum[1], 10);
+    // Match 1x02 format
+    if (episodeNumber === null) {
+      const xMatch = filename.match(
+        /(?:^|[^a-z0-9])(\d{1,2})x(\d{1,3})(?:[^0-9]|$)/i,
+      );
+      if (xMatch) {
+        if (seasonNumber === null) {
+          seasonNumber = Number.parseInt(xMatch[1], 10);
+        }
+        episodeNumber = Number.parseInt(xMatch[2], 10);
+      }
+    }
+
+    // Match standalone EP03 / E03 / Lecture 01 / Part 02
+    if (episodeNumber === null) {
+      const epMatch = filename.match(
+        /(?:^|[._\-\s])(?:EP|E|Lecture|Lec|Part|Session)[._\-\s]*(\d{1,3})(?:[._\-\s]|$)/i,
+      );
+      if (epMatch) {
+        episodeNumber = Number.parseInt(epMatch[1], 10);
+      }
+    }
+
+    // For courses without explicit "Lecture N", look for leading number like "01.intro.srt"
+    if (episodeNumber === null && category === "courses") {
+      const leadNum = filename.match(/^(?:L|Lec)?0*(\d{1,3})(?:[._\-\s])/i);
+      if (leadNum) {
+        episodeNumber = Number.parseInt(leadNum[1], 10);
+      }
     }
   }
 
@@ -479,125 +507,43 @@ export function parseSeasonEpisode(
   };
 }
 
-/**
- * Reject empty segments, explicit traversal dots ("." / ".."), path separators, NULs, and dotfiles.
- * Allows legitimate consecutive dots inside a filename (e.g. "x....ass").
- */
-export function isUnsafePathSegment(segment: string): boolean {
-  return (
-    !segment ||
-    segment === "." ||
-    segment === ".." ||
-    segment.includes("/") ||
-    segment.includes("\\") ||
-    segment.includes("\0") ||
-    segment.startsWith(".") ||
-    segment === ".DS_Store"
-  );
+type IndexedFile = {
+  id: string;
+  path: string;
+  ext: string;
+  size_bytes: number;
+  season: number | null;
+  episode: number | null;
+};
+
+function assertCurrent(cache: DatasetCache, work: GalleryWork) {
+  if (cache.byRelPath.get(work.id) !== work)
+    throw new GalleryUnavailableError("Gallery changed during request");
 }
 
-/**
- * Safely resolve URL path segments inside the subtitle root, blocking traversal and symlinks.
- */
-export async function resolveSafeSubtitlePath(
-  segments: string[],
-  customRoot?: string,
-): Promise<string | null> {
-  if (segments.length === 0) {
-    return null;
-  }
-
-  for (const segment of segments) {
-    if (isUnsafePathSegment(segment)) {
-      return null;
-    }
-  }
-
-  const rootDir = path.resolve(getSubtitleRoot(customRoot));
-  const candidate = path.resolve(rootDir, ...segments);
-  if (candidate !== rootDir && !candidate.startsWith(`${rootDir}${path.sep}`)) {
-    return null;
-  }
-
+function releaseFiles(cache: DatasetCache, work: GalleryWork): IndexedFile[] {
+  assertCurrent(cache, work);
   try {
-    const realRoot = fsSync.realpathSync(rootDir);
-    const realTarget = await fs.realpath(candidate);
-    if (
-      realTarget !== realRoot &&
-      !realTarget.startsWith(`${realRoot}${path.sep}`)
-    ) {
-      return null;
-    }
-    return realTarget;
-  } catch {
-    return null;
+    const rows = cache.db
+      .query<IndexedFile>(`
+      SELECT id,path,ext,size_bytes,season,episode
+      FROM files WHERE release_id=? ORDER BY path
+    `)
+      .all(work.id);
+    if (rows.length !== work.subtitleCount)
+      throw new GalleryUnavailableError("Release file count changed");
+    return rows;
+  } catch (err) {
+    if (err instanceof GalleryUnavailableError) throw err;
+    throw new GalleryUnavailableError("Cannot read gallery membership");
   }
 }
 
-/**
- * Walk a work directory and organize all subtitle files by season and episode/lecture.
- */
+/** The indexed release includes binary tracks and excludes sibling films. */
 export async function getWorkSubtitleTree(
   work: GalleryWork,
-  customRoot?: string,
 ): Promise<WorkSubtitleTree> {
-  const rootDir = path.resolve(getSubtitleRoot(customRoot));
-  const workDir = path.resolve(rootDir, work.relPath);
-  if (workDir !== rootDir && !workDir.startsWith(`${rootDir}${path.sep}`)) {
-    return { totalFiles: 0, seasons: [] };
-  }
-
-  const rawFiles: {
-    relFromWork: string;
-    meta: SubtitleFileMeta;
-  }[] = [];
-
-  async function walk(currentDir: string, prefixRel: string): Promise<void> {
-    let entries: fsSync.Dirent[];
-    try {
-      entries = await fs.readdir(currentDir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-
-    for (const entry of entries) {
-      if (entry.name.startsWith(".") || entry.name === ".DS_Store") {
-        continue;
-      }
-      const nextRel = prefixRel ? `${prefixRel}/${entry.name}` : entry.name;
-      const fullPath = path.join(currentDir, entry.name);
-      if (entry.isDirectory()) {
-        await walk(fullPath, nextRel);
-      } else if (entry.isFile()) {
-        const ext = path.extname(entry.name).toLowerCase();
-        if (!SUBTITLE_EXTENSIONS.has(ext) && work.category !== "courses") {
-          continue;
-        }
-        try {
-          const stat = await fs.stat(fullPath);
-          const langInfo = detectSubtitleLanguage(entry.name);
-          rawFiles.push({
-            relFromWork: nextRel,
-            meta: {
-              name: entry.name,
-              relPath: `${work.relPath}/${nextRel}`,
-              ext: ext.replace(/^\./, "").toUpperCase() || "FILE",
-              langCode: langInfo.code,
-              langLabelZh: langInfo.labelZh,
-              langLabelEn: langInfo.labelEn,
-              priority: langInfo.priority,
-              sizeBytes: stat.size,
-            },
-          });
-        } catch {
-          // Ignore unreadable individual file entries
-        }
-      }
-    }
-  }
-
-  await walk(workDir, "");
-
+  const rawFiles = releaseFiles(await loadDatasetCache(), work);
   const seasonMap = new Map<
     string,
     {
@@ -613,7 +559,19 @@ export async function getWorkSubtitleTree(
   >();
 
   for (const item of rawFiles) {
-    const parsed = parseSeasonEpisode(item.relFromWork, work.category);
+    const relPath = parseArchivePath(item.path.split("/"));
+    if (!relPath?.startsWith(`${work.relPath}/`) || !isSubtitleName(relPath))
+      throw new GalleryUnavailableError(
+        "Invalid subtitle path in gallery release",
+      );
+    const name = path.posix.basename(relPath);
+    const lang = detectSubtitleLanguage(name);
+    const parsed = parseSeasonEpisode(
+      relPath.slice(work.relPath.length + 1),
+      work.category,
+      item.season,
+      item.episode,
+    );
     let seasonBucket = seasonMap.get(parsed.seasonKey);
     if (!seasonBucket) {
       seasonBucket = {
@@ -630,7 +588,17 @@ export async function getWorkSubtitleTree(
       };
       seasonBucket.episodes.set(parsed.episodeKey, episodeBucket);
     }
-    episodeBucket.files.push(item.meta);
+    episodeBucket.files.push({
+      id: item.id,
+      name,
+      relPath,
+      ext: item.ext.replace(/^\./, "").toUpperCase(),
+      langCode: lang.code,
+      langLabelZh: lang.labelZh,
+      langLabelEn: lang.labelEn,
+      priority: lang.priority,
+      sizeBytes: item.size_bytes,
+    });
   }
 
   const seasons: SeasonGroup[] = [];
@@ -686,7 +654,10 @@ export async function getWorkSubtitleTree(
 
     let labelZh = seasonKey;
     let labelEn = seasonKey;
-    if (bucket.seasonNumber !== null) {
+    if (bucket.seasonNumber === 0) {
+      labelZh = "特别篇";
+      labelEn = "Specials";
+    } else if (bucket.seasonNumber !== null) {
       labelZh = `第 ${bucket.seasonNumber} 季`;
       labelEn = `Season ${bucket.seasonNumber}`;
     } else if (seasonKey === "Movie") {
@@ -712,6 +683,8 @@ export async function getWorkSubtitleTree(
 
   seasons.sort((a, b) => {
     if (a.seasonNumber !== null && b.seasonNumber !== null) {
+      if (a.seasonNumber === 0) return 1;
+      if (b.seasonNumber === 0) return -1;
       return a.seasonNumber - b.seasonNumber;
     }
     if (a.seasonNumber !== null) return -1;

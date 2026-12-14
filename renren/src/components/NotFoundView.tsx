@@ -70,8 +70,7 @@ export function NotFoundView() {
               “画面暂歇，但故事还在灯下等着你。”
             </p>
             <p className="mt-1 text-xs leading-relaxed text-[var(--gallery-text-secondary)]">
-              The frame is missing, yet 317,906 subtitles are still waiting
-              under the lamp.
+              The picture has paused. The stories are still here.
             </p>
             {mounted &&
               activePathname !== "/" &&

@@ -25,7 +25,12 @@ async function createSitemapFixtures(): Promise<{
 
   const db = new Database(dbPath);
   db.exec(`
+    CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT);
+    INSERT INTO metadata VALUES ('snapshot_id','fixture');
+    CREATE TABLE releases(release_id TEXT PRIMARY KEY,category TEXT,route_slug TEXT);
+    INSERT INTO releases VALUES ('tv/B/breaking-bad','tv','breaking-bad');
     CREATE TABLE files (
+      release_id TEXT,
       id TEXT PRIMARY KEY,
       path TEXT NOT NULL,
       category TEXT NOT NULL,
@@ -50,17 +55,22 @@ async function createSitemapFixtures(): Promise<{
      ('f2', 'movies/F/foo/bar 100%.srt', 'movies', 'foo', 'Foo', '测试', 2020, NULL, NULL, 'en', 'none', '.srt', 1000, 50, 2),
      ('f3', 'movies/B/bluray/movie.sup', 'movies', 'bluray', 'BluRay', '蓝光', 2021, NULL, NULL, 'zh', 'chs', '.sup', 1024, 0, 3)`,
   );
+  db.run("UPDATE files SET release_id='tv/B/breaking-bad' WHERE id='f1'");
   db.close();
 
   await fs.writeFile(
     galleryPath,
     JSON.stringify({
       generatedAt: "2026-12-14T00:00:00Z",
-      totalArchiveWorks: 5810,
-      totalArchiveSubtitles: 317940,
+      snapshotId: "fixture",
+      totalArchiveWorks: 1,
+      totalArchiveSubtitles: 3,
       works: [
         {
-          id: "tv:breaking-bad",
+          id: "tv/B/breaking-bad",
+          relPath: "tv/B/breaking-bad",
+          fetchedAt: "2026-12-14",
+          originCountries: [],
           category: "tv",
           slug: "breaking-bad",
           titleEn: "Breaking Bad",
@@ -75,8 +85,8 @@ async function createSitemapFixtures(): Promise<{
           backdropPath: null,
           voteAverage: 9.5,
           tmdbId: 1396,
-          fileCount: 100,
-          seasonCount: 5,
+          subtitleCount: 1,
+          seasonCount: 1,
           featuredQuote: null,
         },
       ],
@@ -192,6 +202,12 @@ describe("dynamic sitemap route handlers", () => {
         params: Promise.resolve({ name: "invalid.xml" }),
       });
       expect(badName.status).toBe(404);
+      await fs.writeFile(galleryPath, "{}");
+      const missing = await sitemapShardGet(new Request("http://localhost"), {
+        params: Promise.resolve({ name: "sitemap-core.xml" }),
+      });
+      expect(missing.status).toBe(503);
+      expect(missing.headers.get("cache-control")).toBe("no-store");
     } finally {
       resetSearchStateForTest();
       if (prevDb === undefined) {
@@ -249,7 +265,7 @@ test("replacing an index with equal mtime invalidates sitemap data", async () =>
     await fs.copyFile(dbPath, replacement);
     const db = new Database(replacement);
     db.run(
-      "INSERT INTO files SELECT 'f4','tv/new.srt',category,slug,title_en,title_zh,year,season,episode,lang,zh_script,ext,size_bytes,line_count,work_id FROM files WHERE id='f1'",
+      "INSERT INTO files SELECT NULL,'f4','tv/new.srt',category,slug,title_en,title_zh,year,season,episode,lang,zh_script,ext,size_bytes,line_count,work_id FROM files WHERE id='f1'",
     );
     db.close();
     await fs.utimes(replacement, stamp, stamp);

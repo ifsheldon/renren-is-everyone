@@ -1,8 +1,7 @@
 # RenRen is Everyone — 温暖纪念版字幕画廊设计大纲
 
-> **文档状态**：设计草案（Pilot 阶段预研）  
-> **目标站点**：`renren.alittlemagic.studio`（基于 `renren/` Next.js 16 + Tailwind CSS v4 + Bun 应用扩展）  
-> **数据规模**：实验阶段精选 ~180–200 部作品；全量阶段覆盖已整理的 **5,500 部作品 / 317,906 份字幕**
+画廊运行于 `renren/` 的 Next.js 16 和 Bun 应用中。
+作品数和字幕文件总数来自经过验证的本地快照。
 
 ---
 
@@ -78,27 +77,36 @@ Vibrant 的来源是「**饱满海报本身 + 克制的分类胶片色点**」�
 
 ---
 
-## 3. 信息架构与路由规划
+## 3. 信息架构与路由
 
-### 3.1 与现有 `renren/` 应用的衔接原则
+### 3.1 作品、剧集和字幕文件
 
-完全兼容并保留现有路径与后台服务，零破坏性改造：
-- 保留现有路由：`/`、`/zh`、`/file/[...path]`、`/zh/file/[...path]`
-- 保留现有接口：`/api/search`（字幕全文搜索 API）、`/api/mcp`、`/robots.txt`、`/sitemap.xml`
+一部作品的 `release_id` 是相对于字幕根目录的完整作品目录。
+系列电影各自使用合集下的单片目录，电视剧各季归到同一剧集目录。
+`GalleryWork.id` 和 `relPath` 均使用该标识。
+`work_id` 只在当前索引中标识一条可检索的对白文档，可能对应一集。
+`files.id` 标识具体字幕文件。
 
-### 3.2 新增双语 Gallery 路由与下载接口
+### 3.2 双语路由
 
-| 路由 / 接口 | 中文对照路由 | 页面 / 接口角色 |
+| 英文 | 中文 | 用途 |
 | --- | --- | --- |
-| `/gallery` | `/zh/gallery` | 温暖画廊首页（策展 Hero + 筛选搜索 + 2:3 海报墙） |
-| `/gallery/[category]/[slug]` | `/zh/gallery/[category]/[slug]` | 温暖的独立作品详情页（剧照头图 + 简介 + 台词 + 按季/集字幕浏览器） |
-| `/api/download/[...path]` | —（共用接口） | 单文件下载接口：严格校验路径（防 `..` 穿越、禁止隐藏文件与 `.DS_Store`），返回 `Content-Disposition: attachment; filename*=UTF-8''...` 触发浏览器直接下载原字幕文件 |
+| `/` | `/zh` | 策展推荐、筛选和分页海报墙 |
+| `/gallery` | `/zh/gallery` | 跳转至对应语言首页 |
+| `/gallery/[category]/[slug]` | `/zh/gallery/[category]/[slug]` | 单部作品的海报、简介、台词和字幕列表 |
+| `/directory` | `/zh/directory` | 按原始目录浏览 |
+| `/search` | `/zh/search` | 片名、文件与对白搜索 |
+| `/file/[...path]` | `/zh/file/[...path]` | 目录或文本字幕阅读器 |
+| `/api/download/[...path]` | 共用 | 下载原始文件 |
 
-> 注：`[category]` 直接对应文件系统分类（`tv` / `movies` / `animation` / `documentaries` / `variety` / `courses`），`[slug]` 直接对应整理后的作品目录名（如 `breaking-bad-2008`、`faust-2011`、`justice-2009`），天然与现有 `/file/[category]/.../[slug]` 构成一一映射。
+分类中的详情地址由 SQLite `releases.route_slug` 唯一确定。
+若片名标识重名，构建器追加年份，缺少年份或仍有冲突时追加目录摘要。
+目录链接、推荐、相关作品、站点地图和搜索结果使用同一套路由。
+搜索结果的 `slug` 保留片名标识，只有 `gallerySlug` 非空时才显示详情链接。
 
 ### 3.3 语言与主题切换机制
 
-- **中英双语切换**：扩展现有的 [LanguageSwitcher.tsx](file:///home/Maple/code/renren-is-everyone/renren/src/components/LanguageSwitcher.tsx)，支持 `/gallery` ↔ `/zh/gallery` 与 `/gallery/[category]/[slug]` ↔ `/zh/gallery/[category]/[slug]` 双向无损跳转：
+- **中英双语切换**由 [GalleryTopBar](../renren/src/components/gallery/GalleryTopBar.tsx) 提供，保留详情地址或搜索条件。
   - `/zh/gallery*` 卡片优先显示**中文片名**为主标题、英文为副标题；简介优先 `overviewZh`。
   - `/gallery*` 卡片优先显示**英文片名**为主标题、中文为副标题；简介优先 `overviewEn`。
 - **明暗双主题切换（Theme Toggle）**：
@@ -106,17 +114,24 @@ Vibrant 的来源是「**饱满海报本身 + 克制的分类胶片色点**」�
   - 顶栏提供明暗切换器（「白昼书房」☀ /「深夜放映」🌙），用户手动切换后通过 `<html data-theme="light|dark">` + `localStorage` 持久化；
   - 在 `layout.tsx` 注入极短内联初始化脚本读取 `localStorage` 偏好或回退至 `prefers-color-scheme`，彻底避免刷新时白屏/黑屏闪烁（FOUC）。
 
-### 3.4 演进路径
+### 3.4 快照加载和失效
 
-1. **实验阶段（Pilot）**：`/gallery` 先上线精选 ~180–200 部作品，充分打磨明暗双主题、详情页排版、双语台词摘录与移动端体验；
-2. **全量扩展**：验收满意后，用已有 TMDB 缓存对全库 **5,500 部作品**跑一次批量补全（按 `≤ 10 RPS` 约需 9 分钟），同步生成全量索引；
-3. **首页升级评估**：全量数据跑顺后，可将 `/` 与 `/zh` 升级为温暖画廊首页，并在顶部常驻「切换至目录浏览（Directory）」按钮，兼顾老用户习惯。
+服务器从 `GALLERY_DATA_PATH` 读取画廊，默认文件为 `renren/data/gallery-catalog.json`。
+仅在非生产环境显式指定名为 `gallery-pilot.json` 的文件时才允许作品子集。
+加载时检查 JSON 结构、SQLite 的 `snapshot_id`、作品目录、唯一路由、每部作品的字幕数和季数、引文所属文件以及全库总数。
+替换数据库或 JSON 文件后会重新验证。
+缺失、损坏或不匹配时，画廊页面显示对应语言的不可用提示，目录与搜索仍可独立使用。
+画廊 API 与核心站点地图返回禁止缓存的 503 响应。
+
+`/api/gallery` 返回 `snapshotId`，浏览器翻页和筛选时用 `snapshot` 参数传回首屏标识。
+不同快照的数据不会拼在一起。
+如果快照已更新，刷新页面即可加载新数据。
 
 ---
 
 ## 4. 核心页面详细设计
 
-### 4.1 Gallery 首页（`/gallery` & `/zh/gallery`）
+### 4.1 Gallery 首页（`/` 与 `/zh`）
 
 #### 页面结构线框图
 
@@ -125,7 +140,7 @@ Vibrant 的来源是「**饱满海报本身 + 克制的分类胶片色点**」�
 |  RenRen is Everyone    [ 画廊 Gallery | 目录 Directory ]   [☀/🌙] [EN/中文]  |
 +------------------------------------------------------------------------------+
 |                                                                              |
-|  致敬曾用热爱翻译世界的每一位译者 · Curated Preview: 200 Works (5,500 Total)  |
+|  致敬曾用热爱翻译世界的每一位译者 · Archive totals from current snapshot  |
 |                                                                              |
 |  +------------------------------------------------------------------------+  |
 |  | [Backdrop 宽幅剧照 + 暖色融底遮罩]                                       |  |
@@ -239,11 +254,11 @@ Vibrant 的来源是「**饱满海报本身 + 克制的分类胶片色点**」�
 
 1. **三段式信息节奏**
    - **上段（视觉与情感锚点）**：宽幅 `backdrop` 柔光融底 + `w500` 海报 + 中英双标题 + 完整简介（中文简介缺失时自动优雅展示英文简介，并轻声提示“暂无中文简介，以下为英文原版简介”）+ 真实双语台词摘录框。
-   - **中段（核心实用区：字幕遗产浏览器）**：直接读取本地目录树（复用并封装 [files.ts](file:///home/Maple/code/renren-is-everyone/renren/src/lib/files.ts) 的安全路径读取能力），按作品类型自适应展示：
-     - **多季剧集 / 动画 / 纪录片 / 综艺**：自动解析目录与文件名中的季/集信息（`S01`, `S02`...），生成横向 Season 标签页；每集之下聚合不同版本字幕，清晰打上轻量排版标签（`中英双语` / `简体` / `繁体` / `英文`、格式 `.ass`/`.srt`/`.ssa`、文件大小）；
+   - **字幕浏览器**按 `files.release_id` 查询当前作品的全部字幕，包括二进制轨道。
+     - **多季剧集、动画、纪录片与综艺**按索引中的 `season` 和 `episode` 分组，只有缺失的信息才从文件名或目录补充。季数只统计各个正整数季号。第零季以“特别篇”单列。
      - **电影 / 单集**：不显示季标签，直接按语言与格式分组，默认把**中英双语 `.ass`/`.srt`** 排在最上方；
      - **公开课（`courses/`）**：按讲次编号（Lecture 01, 02...）排序，展示课程来源说明与双语字幕列表；
-     - **操作闭环**：点「在线阅读」跳转现有的 `/file/[...path]`（或 `/zh/file/[...path]`）纯文本阅读器；点「下载」触发单个字幕文件下载；右上角始终保留「在目录中查看」兜底跳转，确保任何特殊命名文件都不会遗漏。
+     - **阅读与下载**。文本字幕提供阅读和下载两种操作，二进制 `.sup` 字幕仅提供下载。
    - **下段（漫游发现）**：展示 4–6 部同分类、相近年代或相似类型标签的作品卡片，让浏览自然流动起来。
 
 ---
@@ -265,104 +280,28 @@ Vibrant 的来源是「**饱满海报本身 + 克制的分类胶片色点**」�
 
 ### 5.2 数据生成管线（离线脚本 + 合规缓存）
 
-1. **复用已有 TMDB 映射**：直接读取先前已验证好的 [zh_titles.jsonl](file:///home/Maple/.gemini/antigravity/brain/aa587262-6d52-46aa-b4b1-188ef96aa7c2/scratch/tmdb_cache/zh_titles.jsonl)（5,312 条映射）获取 `tmdbType` 与 `tmdbId`，无需重新模糊搜索。
-2. **TMDB API 限速补全**：
-   - 使用 `.env` 里的 API Key / Token，严格限制在 **≤ 10 RPS**；
-   - 对每部入选作品发起一次请求：`/3/{movie|tv}/{id}?language=zh-CN&append_to_response=translations,external_ids`；
-   - 实验集 200 条仅需 **约 20 秒**（全量 5,500 部约需 9 分钟）。
-3. **双语台词自动采样（仅实验集 20–30 部重点 Hero 作品 + 详情页增强）**：
-   - 扫描作品目录下的代表性双语 `.srt`/`.ass` 文件，跳过前 15%（片头字幕组广告/制作人员名单）和后 10%（片尾版权声明）；
-   - 过滤掉包含网址、QQ 群号、公众号、`人人影视`、时间轴异常或过长/纯语气词的对白行；
-   - 选取同时含中文行和英文行、长度适中（中文 6–28 字）的句子作为 `featuredQuote`（Hero 精选池可人工复核一次，确保温暖得体且无重大剧透）。
+1. 使用 [画廊构建脚本](../scripts/build_gallery_catalog.py) 从 SQLite 的 `releases` 和 `files` 生成数据。
+2. 通过 `--metadata-input` 指定已有策展元数据，只复用与当前作品身份相符的信息。引文来源必须属于同一作品。
+3. `--offline` 禁止网络请求。在线补全使用 TMDB 请求头认证和统一限速，具体命令见 [运行说明](../renren/README.md)。
 4. **TMDB 使用条款合规红线**：
    - **纯非商业展示**：站点无广告、无会员收费墙、无视频/种子资源；
    - **不囤图不二次分发**：所有海报与剧照均直接引用 TMDB 官方 CDN（`https://image.tmdb.org/t/p/w342...`、`w500`、`w1280`），不将 TMDB 原图批量抓取本地重新打包分发，也不对外开放 `/api/tmdb-export` 类批量元数据接口；
    - **非公开缓存**：生成的 `renren/data/gallery-pilot.json` 加入 `.gitignore`（不进入公开 Git 仓库），服务端本地读取并记录 `fetchedAt` 以便按需刷新；
    - **强制页面署名**：在全局 `Footer` 合规放置 TMDB 官方 Logo 与固定英文声明：*"This product uses the TMDB API but is not endorsed or certified by TMDB."*
 
-### 5.3 TypeScript 数据模型草案
+### 5.3 数据模型
 
-```ts
-export type WorkCategory =
-  | "tv"
-  | "movies"
-  | "animation"
-  | "documentaries"
-  | "variety"
-  | "courses";
+[画廊类型](../renren/src/lib/gallery-types.ts) 定义目录、分页结果和季集树。
+[加载校验](../renren/src/lib/gallery-validation.ts) 与 [回归测试](../renren/src/lib/gallery.test.ts) 覆盖合集、重拍、特别篇和平台异常。
 
-export interface FeaturedQuote {
-  zh: string;
-  en: string;
-  sourceFile: string;   // e.g. "Breaking.Bad.S04E06.ass"
-  locator?: string;     // e.g. "S04E06 · 00:38:14"
-}
+## 6. 验收
 
-export interface GalleryWork {
-  id: string;           // `${category}/${relativePathFromCategory}`
-  category: WorkCategory;
-  slug: string;         // 目录名，如 "breaking-bad-2008"
-  relPath: string;      // 相对 subtitle-backup-organized 的路径，如 "tv/B/breaking-bad-2008"
-  titleZh: string;
-  titleEn: string;
-  originalTitle?: string;
-  year: number | null;
-  endYear?: number | null;
-  genres: string[];
-  originCountries: string[];
-  overviewZh: string | null;
-  overviewEn: string | null;
-  tagline?: string | null;
-  posterPath: string | null;    // TMDB path e.g. "/ggFHVNu6YYI5L9pCfOacjizRGt.jpg"
-  backdropPath: string | null;
-  voteAverage: number | null;
-  tmdbType?: "movie" | "tv";
-  tmdbId?: number;
-  imdbId?: string | null;
-  seasonCount: number;
-  subtitleCount: number;
-  isHeroFeatured?: boolean;
-  featuredQuote?: FeaturedQuote | null;
-  fetchedAt: string;    // ISO timestamp
-}
-
-export interface SubtitleFileMeta {
-  name: string;
-  relPath: string;      // 传给 /file/[...path]
-  ext: string;          // "ass" | "srt" | "ssa" | ...
-  langLabel: string;    // "中英双语" | "简体" | "繁体" | "英文" | "其他"
-  sizeBytes: number;
-}
-
-export interface EpisodeGroup {
-  episodeKey: string;   // "E01" | "Special" | "Movie"
-  label: string;
-  files: SubtitleFileMeta[];
-}
-
-export interface SeasonGroup {
-  seasonKey: string;    // "S01" | "S02" | "Others"
-  label: string;        // "Season 1" / "第 1 季"
-  episodes: EpisodeGroup[];
-}
-```
-
----
-
-## 6. 分阶段实施路线图
-
-| 阶段 | 核心产出 | 验收标准 |
-| --- | --- | --- |
-| **Phase 1：实验数据准备** | 编写 Python 策展与拉取脚本，在 `renren/data/gallery-pilot.json` 生成 ~200 部作品元数据 + 台词摘录；更新 `.gitignore` | 6 个分类全覆盖；TMDB 限速 ≤ 10 RPS；含无海报公开课与双语台词样本 |
-| **Phase 2：主题系统与画廊首页** | 引入暖调明暗双主题 CSS Variables、防闪烁主题脚本、主题切换器；实现 `/gallery` 与 `/zh/gallery`（Hero + 筛选 + 海报墙 + 活版书封兜底卡 + TMDB 合规 Footer） | 亮色暖纸 / 暗色胡桃炭切换无闪烁；2:3 海报墙桌面与移动端均无错位或破图；`bun run lint` 零报错 |
-| **Phase 3：温暖的独立作品详情页** | 实现 `/gallery/[category]/[slug]` 与 `/zh/gallery/[category]/[slug]`，对接本地字幕目录实现季/集分组解析与阅读/下载闭环 | 多季剧集、电影、公开课均能清晰浏览并一键跳入 `/file/...` 阅读 |
-| **Phase 4：视觉与交互打磨** | 实机核查桌面端（1440px）与移动端（375px）双主题对比度、卡片呼吸感、图片懒加载与骨架屏过渡；补充单元测试 | 无廉价霓虹/溢出问题；中英文切换路径完全对称；构建 `bun run build` 通过 |
-| **Phase 5：全量扩展（待确认）** | 将数据脚本扩展至全库 5,500 部作品；评估是否把 Gallery 设为默认首页 `/` | 全量数据首屏加载流畅（服务端分页/虚拟滚动或轻量前端索引） |
-
----
+- 画廊和 SQLite 使用同一快照。每页文件 ID 集合与该作品的索引记录完全一致。
+- 两种语言和主题均能在桌面及手机上浏览、筛选、切换作品并下载文件。
+- 失败请求保留先前结果并提供重试。变更筛选条件后丢弃旧请求的响应。
 
 ## 7. 已确认的设计决策
 
 1. **默认主题**：首次访问默认**跟随系统（`prefers-color-scheme`）自动切换**，并在顶栏保留手动明暗切换（结果持久化至 `localStorage`）。
 2. **首批 200 部实验片单**：确认收录并置顶推荐 **《低俗小说》（*Pulp Fiction*, 1994）**——对应本地路径 `movies/P/pulp-fiction-1994`（TMDB `movie:680`），已确认本地藏有中英双语字幕 `Pulp.Fiction.1994.720p.HDTV.x264-THOR.chs.eng.ass`，可摘录 `00:42:00` 处的经典双语对白作为 Hero 重点展示；其余约 199 部按 6 大分类分层精选。
-3. **详情页操作**：每个字幕文件同时提供**「在线阅读（`/file/...`）」**与**「直接下载（`/api/download/...`）」**两个操作按钮。
+3. **详情页操作**。文本字幕可在线阅读或直接下载，二进制字幕只下载原文件。
