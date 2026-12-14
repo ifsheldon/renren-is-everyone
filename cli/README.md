@@ -29,6 +29,16 @@ bunx renren-sub-search clean --fts
 
 Interactive downloads and cache deletions prompt for confirmation. For non-interactive scripts or agents (with user consent), pass `--allow-download` for network downloads or `-y` / `--yes` for both downloads and `clean`.
 
+## Upgrading from 0.1.0 to 0.2.0
+
+- The CLI now keeps downloads separate by dataset commit and verifies the Hugging Face v1.1.0 release against bundled checksums.
+  Existing flat caches still work with `--offline --cache-dir <directory>`.
+  Use a separate directory for managed downloads and allow space for a fresh copy of the indexes.
+- Scripts that parse `--json pull` now receive one object with `status`, `downloaded` and `reused`.
+  Read cache details from `status` and replace uses of the old `pulled` field with the appropriate file list.
+- Quote search distinguishes remakes and title search favors complete tracks over fragments.
+  Node.js 22 users need at least 22.16.0 for SQLite full-text search.
+
 ## Local offline snapshot
 
 When running against a local repository snapshot (with `catalog.parquet`, `dialogue_fts.sqlite`, and `data/*.parquet` already present):
@@ -126,3 +136,5 @@ Avoid cleanup in a directory used by a running server.
 Run `bun run lint`, `bun run typecheck`, `bun test` and `bun run build` in `cli/`.
 To inspect a local package, use `bun pm pack --destination ../.search-work`.
 The prepack hook rebuilds the executable with the release lock embedded.
+The executable reads its version from `package.json` at build time.
+Run `npm publish --dry-run` from `cli/` to inspect the public package before publishing.

@@ -1,6 +1,6 @@
 {
   "name": "renren-sub-search",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Search and fetch subtitles from the RenRen is Everyone Hugging Face Parquet & FTS5 dataset.",
   "license": "MIT",
   "author": "ifsheldon",

@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
+import packageJson from "../package.json" with { type: "json" };
 import { formatBytes } from "./cache.js";
 import {
   fetchSubtitleByEntry,
@@ -83,7 +84,7 @@ program
   .description(
     "Search & fetch RenRen is Everyone subtitles from Hugging Face Parquet/FTS5 indexes",
   )
-  .version("0.1.0")
+  .version(packageJson.version)
   .option(
     "--repo <owner/name>",
     "Hugging Face dataset repo (default: renren-archive/renren-subtitles)",
