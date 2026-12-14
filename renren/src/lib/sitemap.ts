@@ -152,6 +152,16 @@ export async function getCoreSitemapXml(): Promise<string> {
       changefreq: "monthly",
       priority: "0.8",
     },
+    {
+      loc: `${SITEMAP_BASE_URL}/search`,
+      changefreq: "monthly",
+      priority: "0.8",
+    },
+    {
+      loc: `${SITEMAP_BASE_URL}/zh/search`,
+      changefreq: "monthly",
+      priority: "0.8",
+    },
   ];
 
   for (const cat of ARCHIVE_ROOT_CATEGORIES) {

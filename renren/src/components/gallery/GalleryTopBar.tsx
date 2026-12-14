@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AgentsInfo } from "@/components/AgentsInfo";
 import { DownloadInfo } from "@/components/DownloadInfo";
+import { GlobalSearchModal } from "@/components/GlobalSearchModal";
 
 type ThemeMode = "light" | "dark";
 
@@ -11,7 +12,7 @@ type Props = {
   lang: "en" | "zh";
   /** Path relative to the language root, e.g. "/gallery", "/", or "/file/tv" */
   currentPath: string;
-  activeTab?: "gallery" | "directory";
+  activeTab?: "gallery" | "directory" | "search";
 };
 
 const STORAGE_KEY = "renren-gallery-theme";
@@ -136,6 +137,7 @@ export function GalleryTopBar({
                 : "Gallery"}
           </Link>
 
+          <GlobalSearchModal lang={lang} />
           <AgentsInfo lang={lang} />
           <DownloadInfo lang={lang} />
 

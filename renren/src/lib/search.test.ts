@@ -23,6 +23,7 @@ import {
   searchMetadata,
   searchQuotes,
 } from "./search";
+import { splitQuoteSnippet } from "./search-highlight";
 
 async function createTempFixtures(): Promise<{
   tmpDir: string;
@@ -480,4 +481,24 @@ test("quote hits stay diverse and use the matched special's variants when episod
     else process.env.SUBTITLE_DB_PATH = previous;
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+describe("quote snippet highlighter", () => {
+  test("splits FTS5 highlight spans safely without HTML injection", () => {
+    expect(
+      splitQuoteSnippet("…before 【凛冬将至】 <script> 【Winter】 after"),
+    ).toEqual([
+      { start: 0, text: "…before ", match: false },
+      { start: 9, text: "凛冬将至", match: true },
+      { start: 14, text: " <script> ", match: false },
+      { start: 25, text: "Winter", match: true },
+      { start: 32, text: " after", match: false },
+    ]);
+    expect(splitQuoteSnippet("plain text without markers")).toEqual([
+      { start: 0, text: "plain text without markers", match: false },
+    ]);
+    expect(splitQuoteSnippet("unclosed 【marker")).toEqual([
+      { start: 0, text: "unclosed 【marker", match: false },
+    ]);
+  });
 });

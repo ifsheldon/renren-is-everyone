@@ -150,6 +150,12 @@ describe("dynamic sitemap route handlers", () => {
         "<loc>https://renren.alittlemagic.studio/directory</loc>",
       );
       expect(coreXml).toContain(
+        "<loc>https://renren.alittlemagic.studio/search</loc>",
+      );
+      expect(coreXml).toContain(
+        "<loc>https://renren.alittlemagic.studio/zh/search</loc>",
+      );
+      expect(coreXml).toContain(
         "<loc>https://renren.alittlemagic.studio/file/tv</loc>",
       );
       expect(coreXml).toContain(
