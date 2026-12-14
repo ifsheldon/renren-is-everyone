@@ -69,8 +69,8 @@ def check_shard(root: Path, shard: Path, entries: list[ShardEntry]) -> int:
     return index
 
 
-def check_index(path: Path, rows: list[Subtitle]) -> int:
-    reps = rank_groups(rows)
+def check_index(path: Path, rows: list[Subtitle], root: Path) -> int:
+    reps = rank_groups(rows, root)
     work_ids = {r.work_key: i for i, r in enumerate(reps, 1)}
     expected = {r.id: (r.path.as_posix(), work_ids.get(r.work_key)) for r in rows}
     if len(expected) != len(rows):
@@ -131,7 +131,7 @@ def verify(dataset: Path, root: Path) -> None:
         raise ValueError(
             f"Found {file_count} files on disk and {len(rows)} catalog rows"
         )
-    works = check_index(owned_file(dataset, Path("dialogue_fts.sqlite")), rows)
+    works = check_index(owned_file(dataset, Path("dialogue_fts.sqlite")), rows, root)
     with ThreadPoolExecutor(max_workers=4) as pool:
         tasks = [
             pool.submit(check_shard, root, owned_file(dataset, name), entries)

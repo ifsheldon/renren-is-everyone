@@ -7,12 +7,14 @@
 
 import argparse
 import hashlib
+import json
 import re
 import sqlite3
+import sys
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import asdict, astuple, dataclass
 from importlib.resources import files
 from itertools import batched
 from multiprocessing import get_context
@@ -20,6 +22,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pyarrow.parquet as pq
+from release_identity import ReleaseConflict, allocate_releases, release_folder
 
 CATEGORY_TIER = {
     "tv": 0,
@@ -79,6 +82,8 @@ class Subtitle:
     line_count: int
     sha256: str
     binary: bool
+    collection: str | None
+    release_id: str | None
 
     @classmethod
     def from_row(cls, row: dict) -> "Subtitle":
@@ -87,7 +92,8 @@ class Subtitle:
         if (
             path.is_absolute()
             or path.as_posix() != raw
-            or ".." in path.parts
+            or any(part.startswith(".") for part in path.parts)
+            or "\0" in raw
             or "\\" in raw
             or not path.name
             or path.parts[0] != row["category"]
@@ -113,7 +119,13 @@ class Subtitle:
             row["line_count"],
             row["sha256"],
             row["shard"] == "data/binary-sup.parquet" or row["ext"] == ".sup",
+            row["collection"],
+            release_folder(path, row["category"], row["collection"]),
         )
+
+    @property
+    def release_key(self) -> tuple:
+        return (self.category, self.release_id or self.slug)
 
     @property
     def work_key(self) -> tuple:
@@ -124,7 +136,14 @@ class Subtitle:
             and self.episode is None
         ):
             stem = LANG_SUFFIX.sub("", self.path.stem)
-        return self.category, self.slug, self.year, self.season, self.episode, stem
+        return self.release_key, self.year, self.season, self.episode, stem
+
+    @property
+    def incomplete(self) -> bool:
+        return any(
+            marker in self.path.name.lower()
+            for marker in (".blank-timeline.", ".broadcast-fragment.", ".fragment.")
+        )
 
     @property
     def preference(self) -> tuple:
@@ -135,14 +154,7 @@ class Subtitle:
             priority = 4
         else:
             priority = {"zh": 3, "en": 2}.get(lang, 1)
-        # Preserve timing templates and damaged broadcast captures as variants.
-        # They can have more cues than the complete, translated subtitle.
-        incomplete = any(
-            marker in self.path.name
-            for marker in (".blank-timeline.", ".broadcast-fragment.", ".fragment.")
-        )
         return (
-            not incomplete,
             priority,
             {".srt": 4, ".ass": 3, ".ssa": 2, ".sub": 1}.get(self.ext, 0),
             self.line_count,
@@ -175,29 +187,196 @@ def clean_dialogue(source: str, ext: str) -> str:
     return " ".join(lines).translate(T2S)
 
 
+def read_source(root: Path, subtitle: Subtitle) -> str:
+    source = root / subtitle.path
+    if source.resolve(strict=True) != source or not source.is_file():
+        raise ValueError(f"Expected a regular subtitle file at {subtitle.path}")
+    data = source.read_bytes()
+    if hashlib.sha256(data).hexdigest() != subtitle.sha256:
+        raise ValueError(f"Subtitle changed since catalog build at {subtitle.path}")
+    return data.decode("utf-8-sig")
+
+
 def read_dialogue(task: tuple[Path, Subtitle]) -> str:
     root, rep = task
-    source = root / rep.path
-    if source.resolve(strict=True) != source or not source.is_file():
-        raise ValueError(f"Expected a regular subtitle file at {rep.path}")
-    data = source.read_bytes()
-    if hashlib.sha256(data).hexdigest() != rep.sha256:
-        raise ValueError(f"Subtitle changed since catalog build at {rep.path}")
-    return clean_dialogue(data.decode("utf-8-sig"), rep.ext)
+    return clean_dialogue(read_source(root, rep), rep.ext)
 
 
-def rank_groups(rows: list[Subtitle]) -> list[Subtitle]:
-    sizes = Counter((r.category, r.slug) for r in rows)
+@dataclass(frozen=True, slots=True)
+class Coverage:
+    usable_cues: int
+    span_seconds: float | None
+    outlier: bool = False
+
+
+CLOCK = r"(\d{1,2}:[0-5]\d:[0-5]\d[.,]\d{1,3})"
+SRT_TIME = re.compile(rf"{CLOCK}\s*-->\s*{CLOCK}")
+ASS_TIME = re.compile(rf"Dialogue:[^,]*,{CLOCK},{CLOCK},")
+SPLIT_OR_ALTERNATE = re.compile(
+    r"\b(?:cd|disc|disk|part)[._ -]?\d|extended|director.?s.cut|theatrical",
+    re.IGNORECASE,
+)
+
+
+def seconds(clock: str) -> float:
+    hour, minute, second = clock.replace(",", ".").split(":")
+    return int(hour) * 3600 + int(minute) * 60 + float(second)
+
+
+def coverage(source: str, ext: str) -> Coverage:
+    """Count each timed cue with usable dialogue once, even for bilingual SRT."""
+    ass = ext in (".ass", ".ssa")
+    times = []
+    pending = None
+    for line in source.splitlines():
+        if ass:
+            if not line.startswith("Dialogue:"):
+                continue
+            fields = line.split(",", 9)
+            if len(fields) != 10 or DRAWING.search(fields[9]):
+                continue
+            pending = line
+            line = fields[9]
+        elif "-->" in line:
+            pending = line.strip()
+            continue
+        elif pending is None or not line or line.isdigit():
+            continue
+        if not line.strip() or "空白时间轴" in line or CREDITS.search(line):
+            continue
+        if ("{" in line or "<" in line) and not FORMAT.sub("", line).strip():
+            continue
+        match = (ASS_TIME if ass else SRT_TIME).match(pending)
+        pending = None
+        if match:
+            start, end = map(seconds, match.groups())
+            if 0 < end - start <= 120:
+                times.append((start, end))
+
+    if not times:
+        return Coverage(len(clean_dialogue(source, ext).split()), None)
+    times.sort()
+    # A single mis-timed credit or corrupted last cue must not set the standard
+    # for every track. Retain genuine gaps in short, sparse recordings.
+    outlier = False
+    if len(times) >= 3 and times[-1][0] - times[-2][1] > max(
+        300, times[-2][1] - times[0][0]
+    ):
+        times.pop()
+        outlier = True
+    return Coverage(
+        len(times), round(max(t[1] for t in times) - times[0][0], 3), outlier
+    )
+
+
+def assess_group(task: tuple[Path, list[Subtitle]]) -> list[Coverage]:
+    root, group = task
+    return [coverage(read_source(root, r), r.ext) for r in group]
+
+
+def select_variant(
+    group: list[Subtitle], metrics: list[Coverage], report: bool
+) -> Subtitle:
+    usable = [
+        m
+        for r, m in zip(group, metrics, strict=True)
+        if not r.incomplete and m.span_seconds
+    ]
+    # Sparse captions spanning the whole runtime should not define coverage.
+    max_cues = max((m.usable_cues for m in usable), default=0)
+    spans = sorted(m.span_seconds for m in usable if m.usable_cues * 4 >= max_cues)
+    # Episodes sometimes have a lone combined broadcast alongside several
+    # normal-duration variants. Do not demote those to fragments.
+    if group[0].episode is not None and len(spans) >= 3 and spans[-1] > 2 * spans[-2]:
+        spans.pop()
+    baseline = spans[-1] if spans else 0
+    grades = []
+    for row, m in zip(group, metrics, strict=True):
+        if not m.usable_cues:
+            grade = 0
+        elif row.incomplete:
+            grade = 1
+        elif m.span_seconds is not None and m.span_seconds * 2 < baseline:
+            grade = 2
+        else:
+            grade = 3
+        grades.append(grade)
+    selected = min(
+        range(len(group)),
+        key=lambda i: (
+            -grades[i],
+            *(-n for n in group[i].preference),
+            group[i].path,
+        ),
+    )
+    if report:
+        previous = max(
+            range(len(group)),
+            key=lambda i: (not group[i].incomplete, group[i].preference),
+        )
+        reasons = [
+            "empty or template",
+            "named fragment",
+            "short timeline",
+            "language, format or path",
+        ]
+        if previous != selected or any(
+            m.outlier
+            or m.span_seconds is None
+            or (m.span_seconds or 0) < 300
+            or SPLIT_OR_ALTERNATE.search(r.path.name)
+            for r, m in zip(group, metrics, strict=True)
+        ):
+            print(
+                json.dumps(
+                    {
+                        "event": "variant",
+                        "release_id": group[selected].release_id,
+                        "old": group[previous].id,
+                        "new": group[selected].id,
+                        "reason": reasons[grades[previous]],
+                        "variants": [
+                            {
+                                "path": r.path.as_posix(),
+                                "id": r.id,
+                                "grade": reasons[grade],
+                                **asdict(m),
+                            }
+                            for r, m, grade in zip(group, metrics, grades, strict=True)
+                        ],
+                    },
+                    ensure_ascii=False,
+                )
+            )
+    return group[selected]
+
+
+def rank_groups(
+    rows: list[Subtitle], root: Path, report: bool = False
+) -> list[Subtitle]:
+    sizes = Counter(r.release_key for r in rows)
     groups = defaultdict(list)
     for r in rows:
         if not r.binary:
             groups[r.work_key].append(r)
-    reps = [max(group, key=lambda r: r.preference) for group in groups.values()]
+    reps = [group[0] for group in groups.values() if len(group) == 1]
+    competitors = (group for group in groups.values() if len(group) > 1)
+    with ProcessPoolExecutor(max_workers=7, mp_context=get_context("spawn")) as pool:
+        for batch in batched(competitors, 1024):
+            scores = pool.map(assess_group, ((root, g) for g in batch), chunksize=6)
+            for group, metrics in zip(batch, scores, strict=True):
+                reps.append(select_variant(group, metrics, report))
+            if len(batch) == 1024:
+                print(
+                    f"Ranked {len(reps):,} / {len(groups):,} works",
+                    file=sys.stderr,
+                    flush=True,
+                )
     reps.sort(
         key=lambda r: (
             CATEGORY_TIER[r.category],
             not r.title_zh,
-            -sizes[r.category, r.slug],
+            -sizes[r.release_key],
             -len(groups[r.work_key]),
             -(r.year or 0),
             r.slug,
@@ -206,29 +385,46 @@ def rank_groups(rows: list[Subtitle]) -> list[Subtitle]:
             r.path,
         )
     )
-    # The engine reads at most 80 hits in rowid order. Spread long-running shows
-    # across that order so a common phrase cannot exhaust the window on one show.
+    # Spread long-running series across the engine's first 80 matching rows.
     counts = Counter()
     rounds = defaultdict(list)
     for r in reps:
-        show = r.category, r.slug
+        show = r.release_key
         rounds[CATEGORY_TIER[r.category], counts[show] // 2].append(r)
         counts[show] += 1
     return [r for key in sorted(rounds) for r in rounds[key]]
 
 
+INDEX_FORMAT = "renren-dialogue-v2"
+
+
+def snapshot_id(catalog_hash: str, rows: list[Subtitle], reps: list[Subtitle]) -> str:
+    digest = hashlib.sha256(f"{INDEX_FORMAT}\n{catalog_hash}\n".encode())
+    for row in sorted(rows, key=lambda r: r.id):
+        digest.update(f"{row.id}\0{row.release_id or ''}\n".encode())
+    for rep in reps:
+        digest.update(rep.id.encode())
+    return digest.hexdigest()
+
+
 SCHEMA = """
+CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE releases (
+    release_id TEXT PRIMARY KEY, category TEXT NOT NULL, route_slug TEXT NOT NULL,
+    title_en TEXT NOT NULL, title_zh TEXT NOT NULL, year INTEGER, tmdb_id INTEGER,
+    UNIQUE(category, route_slug)
+);
 CREATE TABLE works (
     work_id INTEGER PRIMARY KEY, category TEXT NOT NULL, slug TEXT NOT NULL,
     title_en TEXT NOT NULL, title_zh TEXT NOT NULL, year INTEGER, season INTEGER,
-    episode INTEGER, rep_file_id TEXT NOT NULL
+    episode INTEGER, rep_file_id TEXT NOT NULL, release_id TEXT REFERENCES releases(release_id)
 );
 CREATE TABLE files (
     id TEXT PRIMARY KEY, path TEXT NOT NULL, category TEXT NOT NULL, slug TEXT NOT NULL,
     title_en TEXT NOT NULL, title_zh TEXT NOT NULL, tmdb_id INTEGER, year INTEGER,
     season INTEGER, episode INTEGER, lang TEXT NOT NULL, zh_script TEXT NOT NULL,
     ext TEXT NOT NULL, size_bytes INTEGER NOT NULL, line_count INTEGER NOT NULL,
-    work_id INTEGER REFERENCES works(work_id)
+    work_id INTEGER REFERENCES works(work_id), release_id TEXT REFERENCES releases(release_id)
 );
 CREATE VIRTUAL TABLE dialogue_fts USING fts5(
     work_id UNINDEXED, title_en, title_zh, dialogue, tokenize='trigram'
@@ -236,11 +432,47 @@ CREATE VIRTUAL TABLE dialogue_fts USING fts5(
 """
 
 
-def populate(db: sqlite3.Connection, rows: list[Subtitle], root: Path) -> None:
-    reps = rank_groups(rows)
+def prepare(rows: list[Subtitle], root: Path, catalog_hash: str, report: bool):
+    releases = allocate_releases(rows)
+    if report:
+        old = {r.release_id: r.slug for r in rows}
+        for key, release in releases.items():
+            print(
+                json.dumps(
+                    {"event": "route", "old": old[key], **asdict(release)},
+                    ensure_ascii=False,
+                )
+            )
+    reps = rank_groups(rows, root, report)
+    snapshot = snapshot_id(catalog_hash, rows, reps)
+    if report:
+        print(
+            json.dumps(
+                {
+                    "event": "summary",
+                    "works": len(reps),
+                    "releases": len(releases),
+                    "snapshot_id": snapshot,
+                }
+            ),
+            flush=True,
+        )
+    return releases, reps, snapshot
+
+
+def populate(
+    db: sqlite3.Connection,
+    rows: list[Subtitle],
+    root: Path,
+    catalog_hash: str,
+    report: bool = False,
+) -> None:
+    releases, reps, snapshot = prepare(rows, root, catalog_hash, report)
     ids = {r.work_key: i for i, r in enumerate(reps, 1)}
     print(
-        f"Indexing {len(reps):,} representatives from {len(rows):,} files", flush=True
+        f"Indexing {len(reps):,} representatives from {len(rows):,} files",
+        file=sys.stderr,
+        flush=True,
     )
     db.executescript(
         """
@@ -252,8 +484,13 @@ def populate(db: sqlite3.Connection, rows: list[Subtitle], root: Path) -> None:
     """
         + SCHEMA
     )
+    db.execute("INSERT INTO metadata VALUES ('snapshot_id',?)", (snapshot,))
     db.executemany(
-        "INSERT INTO works VALUES (?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO releases VALUES (?,?,?,?,?,?,?)",
+        (astuple(r) for r in releases.values()),
+    )
+    db.executemany(
+        "INSERT INTO works VALUES (?,?,?,?,?,?,?,?,?,?)",
         (
             (
                 i,
@@ -265,12 +502,13 @@ def populate(db: sqlite3.Connection, rows: list[Subtitle], root: Path) -> None:
                 r.season,
                 r.episode,
                 r.id,
+                r.release_id,
             )
             for i, r in enumerate(reps, 1)
         ),
     )
     db.executemany(
-        "INSERT INTO files VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO files VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             (
                 r.id,
@@ -289,6 +527,7 @@ def populate(db: sqlite3.Connection, rows: list[Subtitle], root: Path) -> None:
                 r.size_bytes,
                 r.line_count,
                 ids.get(r.work_key),
+                r.release_id,
             )
             for r in rows
         ),
@@ -306,8 +545,11 @@ def populate(db: sqlite3.Connection, rows: list[Subtitle], root: Path) -> None:
                 ),
             )
             db.commit()
-            print(f"Indexed {batch[-1][0]:,} / {len(reps):,}", flush=True)
+            print(
+                f"Indexed {batch[-1][0]:,} / {len(reps):,}", file=sys.stderr, flush=True
+            )
     db.executescript("""
+        CREATE INDEX idx_files_release ON files(release_id);
         CREATE INDEX idx_files_work ON files(work_id,line_count DESC,size_bytes DESC);
         CREATE INDEX idx_files_slug ON files(slug);
         CREATE INDEX idx_files_title_en ON files(title_en COLLATE NOCASE);
@@ -332,6 +574,16 @@ def main():
     parser.add_argument("catalog", type=Path)
     parser.add_argument("--root", type=Path, default=Path("subtitle-backup-organized"))
     parser.add_argument("--output", type=Path, default=Path("data/dialogue_fts.sqlite"))
+    parser.add_argument(
+        "--report-only",
+        action="store_true",
+        help="Print JSON lines with routes and variant decisions, without writing SQLite",
+    )
+    parser.add_argument(
+        "--report",
+        action="store_true",
+        help="Emit the same JSON lines during a normal build",
+    )
     args = parser.parse_args()
     if (
         args.catalog.is_symlink()
@@ -342,24 +594,40 @@ def main():
         parser.error(
             "Expected a catalog file and a subtitle directory without symlinks"
         )
-    if args.output.is_symlink() or args.output.exists():
+    if not args.report_only and (args.output.is_symlink() or args.output.exists()):
         parser.error("Choose a new output path to avoid overwriting an existing index")
-    catalog = pq.ParquetFile(args.catalog)
-    rows = [
-        Subtitle.from_row(row)
-        for batch in catalog.iter_batches(batch_size=8192)
-        for row in batch.to_pylist()
-    ]
-    if not rows:
-        parser.error("The catalog is empty")
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=args.output.parent) as tmp:
-        stage = Path(tmp) / "building.sqlite"
-        with closing(sqlite3.connect(stage)) as db:
-            populate(db, rows, args.root.resolve(strict=True))
-        # Publish only the fully validated database without clobbering another build.
-        args.output.hardlink_to(stage)
-    print(f"Created {args.output} ({args.output.stat().st_size:,} bytes)")
+    try:
+        with pq.ParquetFile(args.catalog) as catalog:
+            rows = [
+                Subtitle.from_row(row)
+                for batch in catalog.iter_batches(batch_size=8192)
+                for row in batch.to_pylist()
+            ]
+        if not rows:
+            parser.error("The catalog is empty")
+        catalog_hash = hashlib.sha256(args.catalog.read_bytes()).hexdigest()
+        root = args.root.resolve(strict=True)
+        if args.report_only:
+            prepare(rows, root, catalog_hash, report=True)
+            return
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=args.output.parent) as tmp:
+            stage = Path(tmp) / "building.sqlite"
+            with closing(sqlite3.connect(stage)) as db:
+                populate(db, rows, root, catalog_hash, args.report)
+            # Publish only a validated database without clobbering another build.
+            args.output.hardlink_to(stage)
+        print(
+            f"Created {args.output} ({args.output.stat().st_size:,} bytes)",
+            file=sys.stderr,
+        )
+    except ReleaseConflict as exc:
+        if args.report or args.report_only:
+            print(
+                json.dumps({"event": "conflict", "error": str(exc)}, ensure_ascii=False)
+            )
+            raise SystemExit(1) from exc
+        parser.error(str(exc))
 
 
 if __name__ == "__main__":
