@@ -217,12 +217,33 @@ const TOOL_DEFINITIONS = [
   },
 ];
 
+/** Only canonical HTTP origins in the operator's list may use browser access. */
+function isAllowedOrigin(value: string | null): boolean {
+  if (value === null) return true;
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  if (
+    (url.protocol !== "http:" && url.protocol !== "https:") ||
+    value !== url.origin
+  )
+    return false;
+  return (process.env.MCP_ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .some((origin) => origin.trim() === url.origin);
+}
+
 /**
  * Public Stateless Streamable HTTP MCP endpoint (`POST /api/mcp`).
  * No API key required; protected by body size cap, CF-Connecting-IP rate limiting,
  * FTS5 concurrency semaphore, and paginated output limits.
  */
 export async function POST(request: Request): Promise<NextResponse> {
+  if (!isAllowedOrigin(request.headers.get("origin"))) {
+    return new NextResponse(null, {
+      status: 403,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
   const clientIp = getClientIp(request.headers);
   const rl = checkRateLimit(clientIp, "mcp");
   if (!rl.allowed) {
@@ -264,6 +285,12 @@ export async function POST(request: Request): Promise<NextResponse> {
   ) {
     return jsonRpcError(null, -32600, "Invalid JSON-RPC 2.0 request", 400);
   }
+  if (!Object.hasOwn(rpc, "id")) {
+    return new NextResponse(null, {
+      status: 202,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
   const rpcId = rpc.id ?? null;
 
   if (rpc.method === "initialize") {
@@ -276,13 +303,6 @@ export async function POST(request: Request): Promise<NextResponse> {
         name: "renren-subtitles-mcp",
         version: "0.1.0",
       },
-    });
-  }
-
-  if (rpc.method === "notifications/initialized") {
-    return new NextResponse(null, {
-      status: 202,
-      headers: { "Cache-Control": "no-store" },
     });
   }
 

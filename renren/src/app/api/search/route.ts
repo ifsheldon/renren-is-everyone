@@ -138,7 +138,6 @@ export async function GET(request: Request): Promise<NextResponse> {
         status: 200,
         headers: {
           "Cache-Control": CDN_CACHE_HEADER,
-          "X-RateLimit-Remaining": String(rl.remaining),
         },
       },
     );

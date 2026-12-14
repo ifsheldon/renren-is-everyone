@@ -70,7 +70,14 @@ The raw SQLite file is mounted read-only at `/data/subtitles.sqlite`.
 Recreate the container after replacing a bind-mounted database file.
 
 Expose the origin only through a trusted proxy that sets or replaces client IP headers.
-The server reads `CF-Connecting-IP` first and then `X-Forwarded-For`.
+Compose publishes only `127.0.0.1:3006` for a tunnel running on the host.
+For a containerized tunnel, remove host port publishing and connect only the tunnel and app on a private Docker network.
+The default `SUBTITLE_PROXY_MODE=direct` ignores forwarding headers and shares one local quota because route handlers lack a verified socket address.
+After isolating the origin, set `SUBTITLE_PROXY_MODE=cloudflare` for a trusted tunnel setting `CF-Connecting-IP`, or `forwarded` for a trusted proxy replacing `X-Forwarded-For` with a single address.
+Missing, invalid and multi-hop values share the local quota.
+Set `MCP_ALLOWED_ORIGINS` to a comma-separated list of exact browser origins such as `https://renren.alittlemagic.studio`.
+By default MCP denies requests carrying an Origin header and accepts native clients without one.
+Accepted notifications receive an empty HTTP 202.
 Each process permits 30 metadata requests, 10 requests including quote search and 30 MCP requests per IP per minute.
 Excess requests return 429 and a `Retry-After` header.
 HTTP and MCP share four quote-search slots, with 503 and a two-second retry when full.

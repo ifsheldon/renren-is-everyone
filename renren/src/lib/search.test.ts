@@ -127,13 +127,22 @@ describe("normalize and FTS5 escaping", () => {
 });
 
 describe("anti-DoS rate limiting and concurrency guard", () => {
-  test("reads CF-Connecting-IP ahead of X-Forwarded-For and enforces tiered window", () => {
+  test("trusts a single validated address only from the configured proxy and enforces tiered window", () => {
     resetRateLimitersForTest();
     const headers = new Headers({
       "cf-connecting-ip": "203.0.113.9",
       "x-forwarded-for": "10.0.0.1",
     });
-    expect(getClientIp(headers)).toBe("203.0.113.9");
+    expect(getClientIp(headers, "direct")).toBe("local");
+    expect(getClientIp(headers, "cloudflare")).toBe("203.0.113.9");
+    expect(getClientIp(headers, "forwarded")).toBe("10.0.0.1");
+    headers.set("CF-Connecting-IP", "invalid");
+    headers.set("X-Forwarded-For", "203.0.113.9, 10.0.0.1");
+    expect(getClientIp(headers, "cloudflare")).toBe("local");
+    expect(getClientIp(headers, "forwarded")).toBe("local");
+    expect(getClientIp(new Headers(), "forwarded")).toBe("local");
+    headers.set("CF-Connecting-IP", "2001:db8:0::1");
+    expect(getClientIp(headers, "cloudflare")).toBe("2001:db8::1");
 
     for (let i = 0; i < 10; i += 1) {
       expect(checkRateLimit("203.0.113.9", "quote").allowed).toBe(true);
@@ -221,6 +230,7 @@ describe("search library, /api/search, and stateless /api/mcp", () => {
         ),
       );
       expect(searchResp.status).toBe(200);
+      expect(searchResp.headers.has("X-RateLimit-Remaining")).toBe(false);
       expect(searchResp.headers.get("cache-control")).toContain(
         "s-maxage=86400",
       );
@@ -332,6 +342,50 @@ describe("search request boundaries", () => {
       headers: { "CF-Connecting-IP": "192.0.2.8" },
     });
   }
+
+  test("MCP validates origins before parsing and acknowledges notifications without a body", async () => {
+    resetRateLimitersForTest();
+    const previous = process.env.MCP_ALLOWED_ORIGINS;
+    try {
+      process.env.MCP_ALLOWED_ORIGINS =
+        "https://example.org, http://localhost:3006";
+      for (const origin of [
+        "null",
+        "unparseable",
+        "https://example.org/path",
+        "https://another.example.org",
+        "",
+      ]) {
+        const rejected = await mcpPost(
+          new Request("http://localhost/api/mcp", {
+            method: "POST",
+            headers: { origin },
+            body: "invalid",
+          }),
+        );
+        expect(rejected.status).toBe(403);
+        expect(rejected.headers.get("cache-control")).toBe("no-store");
+      }
+      for (const origin of [
+        undefined,
+        "https://example.org",
+        "http://localhost:3006",
+      ]) {
+        const req = rpcRequest({ jsonrpc: "2.0", method: "ping" });
+        if (origin) req.headers.set("Origin", origin);
+        const res = await mcpPost(req);
+        expect(res.status).toBe(202);
+        expect(await res.text()).toBe("");
+      }
+      const ping = await mcpPost(
+        rpcRequest({ jsonrpc: "2.0", method: "ping", id: 0 }),
+      );
+      expect(await ping.json()).toEqual({ jsonrpc: "2.0", id: 0, result: {} });
+    } finally {
+      if (previous === undefined) delete process.env.MCP_ALLOWED_ORIGINS;
+      else process.env.MCP_ALLOWED_ORIGINS = previous;
+    }
+  });
 
   test("rejects malformed RPC envelopes and invalid tool arguments before doing any search", async () => {
     resetRateLimitersForTest();

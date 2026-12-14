@@ -7,11 +7,13 @@ services:
     restart: unless-stopped
     environment:
       NODE_ENV: production
+      SUBTITLE_PROXY_MODE: ${SUBTITLE_PROXY_MODE:-direct}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
       NEXT_TELEMETRY_DISABLED: "1"
       SUBTITLE_DIR: /subtitle-backup-organized
       SUBTITLE_DB_PATH: /data/subtitles.sqlite
     ports:
-      - "3006:3006"
+      - "127.0.0.1:3006:3006"
     volumes:
       - ./subtitle-backup-organized:/subtitle-backup-organized:ro
       - ./renren/data:/app/data:ro

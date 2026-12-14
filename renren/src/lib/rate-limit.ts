@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { LRUCache } from "lru-cache";
 
 export type RateBucket = "meta" | "quote" | "mcp";
@@ -25,20 +26,32 @@ const ipWindows = new LRUCache<string, RateWindowState>({
 
 let inFlightFtsCount = 0;
 
-/**
- * Extract the real visitor IP behind `cloudflared` (Cloudflare Tunnel).
- * Prioritizes `CF-Connecting-IP` so local tunnel peers do not share one rate-limit bucket.
- */
-export function getClientIp(headers: Headers): string {
-  const cfIp = headers.get("cf-connecting-ip")?.trim();
-  if (cfIp) {
-    return cfIp;
+type ProxyMode = "direct" | "cloudflare" | "forwarded";
+
+function proxyMode(): ProxyMode {
+  const mode = process.env.SUBTITLE_PROXY_MODE;
+  return mode === "cloudflare" || mode === "forwarded" ? mode : "direct";
+}
+
+/** Only isolated ingress may supply a single, overwritten address. Next.js
+ * route handlers have no socket peer, so direct clients share a local bucket. */
+export function getClientIp(
+  headers: Headers,
+  mode: ProxyMode = proxyMode(),
+): string {
+  if (mode === "direct") return "local";
+  const value = headers
+    .get(mode === "cloudflare" ? "cf-connecting-ip" : "x-forwarded-for")
+    ?.trim();
+  if (!value || value.includes("%")) return "local";
+  switch (isIP(value)) {
+    case 4:
+      return value;
+    case 6:
+      return new URL(`http://[${value}]`).hostname.slice(1, -1);
+    default:
+      return "local";
   }
-  const forwarded = headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  if (forwarded) {
-    return forwarded;
-  }
-  return "local";
 }
 
 export interface RateLimitResult {
