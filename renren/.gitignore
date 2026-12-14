@@ -39,3 +39,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Local TMDB gallery metadata cache (do not commit per TMDB TOS)
+/data/gallery-pilot.json
+/data/gallery-catalog.json
