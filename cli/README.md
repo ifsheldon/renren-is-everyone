@@ -46,6 +46,7 @@ bun cli/dist/index.js --offline fetch 522700513c1ca6a8 -o india-special.ass
 
 - `search` reads `catalog.parquet` and supports `--category`, `--year`, `--season`, `--episode`, `--lang`, `--script`, `--tmdb-id` and `--limit`.
   Use `--lang zh-en` for bilingual Chinese and English or `--script chs` for Simplified Chinese.
+  Within each title match tier, the CLI lists marked fragments and blank timelines after other variants.
 - `quote` reads `dialogue_fts.sqlite` and returns ranked matches with snippets and file variants.
   Queries of at least three characters use FTS5 trigrams.
   Shorter phrases require a slower scan.

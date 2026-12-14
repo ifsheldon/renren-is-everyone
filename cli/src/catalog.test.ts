@@ -20,6 +20,34 @@ const offline = {
 };
 
 describe("Parquet catalog and fetch", () => {
+  test("complete variants precede marked fragments and templates across row groups before limiting", async () => {
+    for (const query of ["Drama", "戏剧", "dram", "Serie"]) {
+      const hits = await searchCatalogParquet(catalog, {
+        query,
+        season: 1,
+        limit: 1,
+      });
+      expect(hits.map((h) => h.path)).toEqual(["tv/drama/Drama.srt"]);
+    }
+    const all = await searchCatalogParquet(catalog, {
+      query: "Drama",
+      limit: 5,
+    });
+    expect(all.map((h) => h.path)).toEqual([
+      "tv/drama/Drama.srt",
+      "tv/drama/Drama.ass",
+      "tv/drama/Drama.blank-timeline.srt",
+      "tv/drama/Drama.broadcast-fragment.srt",
+      "tv/drama/Drama.fragment.ass",
+    ]);
+    const english = await searchCatalogParquet(catalog, {
+      query: "Drama",
+      script: "none",
+      limit: 1,
+    });
+    expect(english[0].path).toBe("tv/drama/Drama.ass");
+  });
+
   test("canonical titles beat aliases, prefixes and unidentified files before applying the limit", async () => {
     const hits = await searchCatalogParquet(catalog, {
       query: "dark",

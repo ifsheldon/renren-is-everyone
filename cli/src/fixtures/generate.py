@@ -32,6 +32,11 @@ examples = [
         1,
         b"PG\x00\xff\xfe\x80\x01\xe0\x00",
     ),
+    ("tv/drama/Drama.blank-timeline.srt", "Drama", "戏剧", ["Serie"], 1, "1"),
+    ("tv/drama/Drama.broadcast-fragment.srt", "Drama", "戏剧", ["Serie"], 1, "Part"),
+    ("tv/drama/Drama.fragment.ass", "Drama", "戏剧", ["Serie"], 1, "Sketch"),
+    ("tv/drama/Drama.srt", "Drama", "戏剧", ["Serie"], 1, "Opening\nFinale"),
+    ("tv/drama/Drama.ass", "Drama", "戏剧", ["Serie"], 1, "Opening\nFinale\nCredits"),
 ]
 catalog = []
 tables = {"catalog.parquet": catalog, BINARY: [], TEXT: []}
@@ -47,15 +52,21 @@ for path, title, chinese, aliases, episode, content in examples:
             "id": file_id,
             "path": path,
             "category": category,
+            "collection": None,
             "slug": slug,
             "title_en": title,
             "title_zh": chinese,
             "aliases": aliases,
+            "year": 2017,
+            "tmdb_id": None,
             "season": episode,
             "episode": episode,
             "sha256": hashlib.sha256(data).hexdigest(),
             "shard": shard,
             "size_bytes": len(data),
+            "line_count": len(data.splitlines()),
+            "lang": "en" if name == "Drama.ass" else "zh-en",
+            "zh_script": "none" if name == "Drama.ass" else "chs",
             "row_group": index // 2,
             "row_in_shard": index,
             "ext": Path(name).suffix,
@@ -65,8 +76,14 @@ for path, title, chinese, aliases, episode, content in examples:
     tables[shard].append({"id": file_id, column: content})
 
 for name, rows in tables.items():
+    table = pa.Table.from_pylist(rows)
+    if name == "catalog.parquet":
+        for field, dtype in (("collection", pa.string()), ("tmdb_id", pa.int32())):
+            table = table.set_column(
+                table.schema.get_field_index(field), field, table[field].cast(dtype)
+            )
     pq.write_table(
-        pa.Table.from_pylist(rows),
+        table,
         ROOT / name,
         compression="zstd",
         row_group_size=2,

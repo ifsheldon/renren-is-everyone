@@ -137,18 +137,22 @@ export async function searchCatalogParquet(
     }
     return normalized;
   }
-  const exact: CatalogEntry[] = [];
-  const unnumbered: CatalogEntry[] = [];
-  const prefixes: CatalogEntry[] = [];
-  const partial: CatalogEntry[] = [];
-  const other: CatalogEntry[] = [];
+  const newTier = () => ({
+    regular: [] as CatalogEntry[],
+    marked: [] as CatalogEntry[],
+  });
+  const exact = newTier();
+  const unnumbered = newTier();
+  const prefixes = newTier();
+  const partial = newTier();
+  const other = newTier();
 
   // Bound each tier by the requested limit. A later canonical match can displace
   // an earlier alias, filename or prefix hit without sorting the entire catalog.
   function matchTier(
     entry: CatalogEntry,
     exactOnly: boolean,
-  ): CatalogEntry[] | undefined {
+  ): typeof exact | undefined {
     const unclassified =
       entry.category === "other" || entry.category === "_unidentified_md5";
     const canonical = [
@@ -172,8 +176,11 @@ export async function searchCatalogParquet(
     }
     const tier = unclassified ? other : partial;
     if (
-      tier.length >= options.limit ||
-      exact.length + unnumbered.length + prefixes.length >= options.limit
+      tier.regular.length >= options.limit ||
+      exact.regular.length +
+        unnumbered.regular.length +
+        prefixes.regular.length >=
+        options.limit
     ) {
       return;
     }
@@ -253,25 +260,31 @@ export async function searchCatalogParquet(
         }
 
         const tier = matchTier(entry, exactOnly);
-        if (tier && tier.length < options.limit) tier.push(entry);
-        if (exact.length >= options.limit) {
-          return;
-        }
+        if (!tier) continue;
+        // The catalog contains paths but no dialogue coverage. Keep explicitly
+        // marked variants available without letting them end the probe early.
+        const marked =
+          /\.(?:blank-timeline|broadcast-fragment|fragment)\./i.test(
+            entry.path,
+          );
+        const hits = marked ? tier.marked : tier.regular;
+        if (hits.length < options.limit) hits.push(entry);
+        if (exact.regular.length >= options.limit) return;
       }
     }
   }
   if (normQuery) {
     await scanMatches(true);
-    if (exact.length >= options.limit) return exact;
+    if (exact.regular.length >= options.limit) return exact.regular;
     // Fewer exact results than requested. Rank all tiers in catalog order,
     // including aliases and filenames from groups the probe skipped.
-    exact.length = 0;
+    exact.regular.length = 0;
+    exact.marked.length = 0;
   }
   await scanMatches(false);
-  return [...exact, ...unnumbered, ...prefixes, ...partial, ...other].slice(
-    0,
-    options.limit,
-  );
+  return [exact, unnumbered, prefixes, partial, other]
+    .flatMap((tier) => [...tier.regular, ...tier.marked])
+    .slice(0, options.limit);
 }
 
 /** Look up one catalog entry by exact `id`, exact `path`, or `sha256` prefix. */
