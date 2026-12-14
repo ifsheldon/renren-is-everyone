@@ -1,19 +1,8 @@
-"use client";
-
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import type { Locale } from "@/lib/site";
 
-export function Footer() {
-  const pathname = usePathname() ?? "";
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-
-  // Wait until mount to read runtime pathname so statically prerendered /_not-found matches hydration
-  const isZh = mounted && pathname.startsWith("/zh");
+export function Footer({ lang }: { lang: Locale }) {
+  const isZh = lang === "zh";
 
   return (
     <footer className="border-t border-[var(--gallery-border)] bg-[var(--gallery-bg-surface)] text-[var(--gallery-text-secondary)] transition-colors duration-300">
@@ -30,7 +19,7 @@ export function Footer() {
             </p>
             <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-[var(--gallery-text-muted)]">
               <span>
-                Created by{" "}
+                {isZh ? "由 " : "Created by "}
                 <Link
                   href="https://alittlemagic.studio"
                   target="_blank"
@@ -39,6 +28,7 @@ export function Footer() {
                 >
                   A Little Magic Studio
                 </Link>
+                {isZh && " 制作"}
               </span>
               <Link
                 href="https://github.com/ifsheldon/renren-is-everyone"
@@ -66,7 +56,9 @@ export function Footer() {
                 role="img"
                 aria-labelledby="tmdb-footer-logo-title"
               >
-                <title id="tmdb-footer-logo-title">TMDB Logo</title>
+                <title id="tmdb-footer-logo-title">
+                  {isZh ? "TMDB 标志" : "TMDB Logo"}
+                </title>
                 <defs>
                   <linearGradient
                     id="tmdbGrad"
@@ -103,7 +95,7 @@ export function Footer() {
                 />
               </svg>
             </Link>
-            <p className="leading-snug">
+            <p className="leading-snug" lang="en">
               This product uses the TMDB API but is not endorsed or certified by
               TMDB.
             </p>

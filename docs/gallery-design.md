@@ -106,6 +106,10 @@ Vibrant 的来源是「**饱满海报本身 + 克制的分类胶片色点**」�
 
 ### 3.3 语言与主题切换机制
 
+服务端根据路由设置页面语言，英文为 `en`，中文为 `zh-Hans`。
+可收录页面的规范链接指向本语言的页面，`hreflang` 链接同时列出两个语言版本，默认版本为英文。
+两个搜索入口均可收录，带有 `q`、`mode`、`category` 或 `lang` 的搜索结果页使用 `noindex, follow`，分享预览不包含查询词。
+
 - **中英双语切换**由 [GalleryTopBar](../renren/src/components/gallery/GalleryTopBar.tsx) 提供，保留详情地址或搜索条件。
   - `/zh/gallery*` 卡片优先显示**中文片名**为主标题、英文为副标题；简介优先 `overviewZh`。
   - `/gallery*` 卡片优先显示**英文片名**为主标题、中文为副标题；简介优先 `overviewEn`。

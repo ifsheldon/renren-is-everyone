@@ -51,6 +51,17 @@ Keep local metadata and credentials out of Git.
 Use it as the `snapshot` query parameter on subsequent pages to avoid combining results from different builds.
 Missing or mismatched data returns an uncached HTTP 503 on the gallery API and the core sitemap.
 
+## Language and indexing
+
+The server renders English pages with `lang="en"` and Chinese pages under `/zh` with `lang="zh-Hans"`.
+The language switch loads the translated page and preserves the current search filters.
+Indexable pages use a self-referencing canonical URL and link to both languages with `hreflang`, with English as `x-default`.
+Canonical URLs and social previews use the public origin in [site.ts](src/lib/site.ts).
+Set that origin before building a deployment for a different domain.
+
+The search forms at `/search` and `/zh/search` can be indexed.
+URLs containing `q`, `mode`, `category` or `lang` send `noindex, follow` and omit the query from preview metadata.
+
 ## HTTP search
 
 ```bash

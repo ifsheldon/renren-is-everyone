@@ -6,11 +6,12 @@ import { useEffect, useState } from "react";
 import { AgentsInfo } from "@/components/AgentsInfo";
 import { DownloadInfo } from "@/components/DownloadInfo";
 import { GlobalSearchModal } from "@/components/GlobalSearchModal";
+import type { Locale } from "@/lib/site";
 
 type ThemeMode = "light" | "dark";
 
 type Props = {
-  lang: "en" | "zh";
+  lang: Locale;
   /** Path relative to the language root, e.g. "/gallery", "/", or "/file/tv" */
   currentPath: string;
   activeTab?: "gallery" | "directory" | "search";
@@ -223,15 +224,19 @@ function SearchLanguageLink({ lang, href }: LanguageProps) {
 }
 
 function LanguageLink({ lang, href }: LanguageProps) {
+  // Changing language needs a fresh document because Next caches the root layout.
+  const targetLanguage = lang === "en" ? "zh-Hans" : "en";
   return (
-    <Link
+    <a
       href={href}
+      hrefLang={targetLanguage}
+      lang={targetLanguage}
       className="inline-flex h-8 items-center rounded-full border border-[var(--gallery-border)] bg-[var(--gallery-bg-card)] px-2.5 text-xs font-medium text-[var(--gallery-text-primary)] transition-colors hover:border-[var(--gallery-accent-warm)]/40 hover:bg-[var(--gallery-bg-surface)] sm:px-3.5"
     >
       <span className="sm:hidden">{lang === "en" ? "中" : "EN"}</span>
       <span className="hidden sm:inline">
         {lang === "en" ? "中文" : "English"}
       </span>
-    </Link>
+    </a>
   );
 }

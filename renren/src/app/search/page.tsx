@@ -1,4 +1,3 @@
-import type { Metadata } from "next";
 import { archiveSummary } from "@/components/gallery/GalleryPages";
 import { GalleryTopBar } from "@/components/gallery/GalleryTopBar";
 import { SearchExperience } from "@/components/SearchExperience";
@@ -7,14 +6,13 @@ import {
   type RawSearchParams,
   searchParamsFor,
 } from "@/lib/search-params";
+import { searchMetadata } from "@/lib/site";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: "Search Archive & Dialogue — RenRen is Everyone",
-  description:
-    "Search titles, subtitle files, and full-text dialogue across the RenRen is Everyone archive.",
-};
+export async function generateMetadata({ searchParams }: Props) {
+  return searchMetadata("en", await searchParams);
+}
 
 type Props = { searchParams: Promise<RawSearchParams> };
 

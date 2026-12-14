@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono, Instrument_Serif } from "next/font/google";
-import "./globals.css";
-
+import { headers } from "next/headers";
 import Script from "next/script";
+import { Footer } from "@/components/Footer";
+import { LOCALE_HEADER, type Locale, SITE_NAME, SITE_ORIGIN } from "@/lib/site";
+import "./globals.css";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -22,11 +24,9 @@ const instrumentSerif = Instrument_Serif({
 });
 
 export const metadata: Metadata = {
-  title: "Ren Ren is Everyone",
-  description: "Subtitles from Ren Ren Ying Shi",
+  metadataBase: new URL(SITE_ORIGIN),
+  title: SITE_NAME,
 };
-
-import { Footer } from "@/components/Footer";
 
 const GALLERY_THEME_INIT = `
 try {
@@ -37,13 +37,15 @@ try {
 } catch (_) {}
 `;
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const lang: Locale =
+    (await headers()).get(LOCALE_HEADER) === "zh" ? "zh" : "en";
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang={lang === "zh" ? "zh-Hans" : "en"} suppressHydrationWarning>
       <body
         className={`${geistSans.variable} ${geistMono.variable} ${instrumentSerif.variable} antialiased`}
       >
@@ -51,7 +53,7 @@ export default function RootLayout({
           {GALLERY_THEME_INIT}
         </Script>
         {children}
-        <Footer />
+        <Footer lang={lang} />
         <Script
           src="https://umami.reify.ing/script.js"
           data-website-id="a862a4a6-ff56-4191-ba1f-68ea80244c82"

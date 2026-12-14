@@ -1,4 +1,3 @@
-import type { Metadata } from "next";
 import { archiveSummary } from "@/components/gallery/GalleryPages";
 import { GalleryTopBar } from "@/components/gallery/GalleryTopBar";
 import { SearchExperience } from "@/components/SearchExperience";
@@ -7,14 +6,13 @@ import {
   type RawSearchParams,
   searchParamsFor,
 } from "@/lib/search-params";
+import { searchMetadata } from "@/lib/site";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: "全库与台词检索 — RenRen is Everyone",
-  description:
-    "检索人人字幕组档案的片名和字幕文件，或输入台词反查影视作品与剧集。",
-};
+export async function generateMetadata({ searchParams }: Props) {
+  return searchMetadata("zh", await searchParams);
+}
 
 type Props = { searchParams: Promise<RawSearchParams> };
 
@@ -29,8 +27,7 @@ export default async function ZhSearchPage({ searchParams }: Props) {
             全库片名与台词检索
           </h1>
           <p className="text-sm text-[var(--gallery-text-secondary)]">
-            一站搜索全馆藏 5,810 部影视/公开课作品与 317,940
-            份字幕文件，支持繁简互通及中英台词反查具体剧集。
+            输入片名、季数或集数查找字幕，也可以用一句中英文台词反查电影和剧集。支持简繁体中文。
           </p>
           <p className="font-mono text-xs tabular-nums text-[var(--gallery-text-muted)]">
             {await archiveSummary("zh")}
