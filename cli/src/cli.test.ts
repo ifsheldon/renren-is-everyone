@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -19,6 +20,98 @@ import {
   tradToSimp,
 } from "./normalize.js";
 import { DatasetRef, DEFAULT_HF_REPO, SnapshotRef } from "./snapshot.js";
+
+const cli = path.join(import.meta.dirname, "index.ts");
+const fixtures = path.join(import.meta.dirname, "fixtures");
+
+test("invalid CLI arguments fail before opening the cache or making even a HEAD request", async () => {
+  const tmp = await fs.mkdtemp(path.join(process.cwd(), ".invalid-cli-"));
+  try {
+    const preload = path.join(tmp, "network.ts");
+    const cache = path.join(tmp, "missing");
+    await fs.writeFile(
+      preload,
+      `globalThis.fetch=async()=>{console.error("NETWORK CALLED");throw Error("blocked")};`,
+    );
+    for (const args of [
+      ["search", "Dark", "--season", "-1"],
+      ["search", "Dark", "--limit", "0"],
+      ["search", "Dark", "--episode", "1.5"],
+      ["search", "Dark", "--year", ""],
+      ["search", "Dark", "--script", "oops"],
+      ["search", "Dark", "--offline", "--refresh"],
+      ["search", "   "],
+      ["quote", "Danger", "--limit", "0"],
+      ["quote", "Danger", "--limit", "26"],
+      ["quote", "  "],
+      ["fetch", "abcd"],
+      ["fetch", "../file.srt"],
+      ["--repo", "a/../b", "pull", "--fts"],
+      ["--revision", "../main", "pull", "--catalog"],
+      ["clean", "--fts", "--catalog"],
+    ]) {
+      const result = spawnSync(
+        process.execPath,
+        [
+          "--preload",
+          preload,
+          cli,
+          "--allow-download",
+          "--cache-dir",
+          cache,
+          ...args,
+        ],
+        { encoding: "utf8" },
+      );
+      expect(result.status).toBe(1);
+      expect(result.stderr.includes("NETWORK CALLED")).toBe(false);
+      expect(result.stderr.includes("Offline mode")).toBe(false);
+      expect(result.stdout).toBe("");
+    }
+    expect(await fs.readdir(tmp)).toEqual(["network.ts"]);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("combined online pull returns just one JSON value with final status and downloaded paths", async () => {
+  const tmp = await fs.mkdtemp(path.join(process.cwd(), ".online-cli-"));
+  try {
+    const preload = path.join(tmp, "network.ts");
+    await fs.writeFile(
+      preload,
+      `globalThis.fetch=async (input,init)=> init?.method==="HEAD" ? new Response(null) : new Response(Bun.file(${JSON.stringify(path.join(fixtures, CATALOG_FILENAME))}));`,
+    );
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--preload",
+        preload,
+        cli,
+        "--allow-download",
+        "--cache-dir",
+        tmp,
+        "--revision",
+        "a".repeat(40),
+        "--json",
+        "pull",
+        "--status",
+        "--catalog",
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.status).toBe(0);
+    const report = JSON.parse(result.stdout);
+    expect(report.downloaded).toEqual([
+      path.join(report.status.cacheDir, CATALOG_FILENAME),
+    ]);
+    expect(report.reused).toEqual([]);
+    expect(report.status.files[0].name).toBe(CATALOG_FILENAME);
+    expect(report.status.source.commit).toBe("a".repeat(40));
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
 
 describe("normalize", () => {
   test("converts Traditional Chinese and folds European diacritics", () => {
@@ -210,6 +303,34 @@ describe("SQLite FTS5 quote search", () => {
     db.close();
 
     try {
+      await fs.copyFile(
+        path.join(fixtures, CATALOG_FILENAME),
+        path.join(tmpDir, CATALOG_FILENAME),
+      );
+      const result = spawnSync(
+        process.execPath,
+        [
+          cli,
+          "--offline",
+          "--cache-dir",
+          tmpDir,
+          "--json",
+          "pull",
+          "--status",
+          "--catalog",
+          "--fts",
+        ],
+        { encoding: "utf8" },
+      );
+      expect(result.status).toBe(0);
+      const report = JSON.parse(result.stdout);
+      expect(report.downloaded).toEqual([]);
+      expect(report.reused).toEqual([
+        path.join(tmpDir, CATALOG_FILENAME),
+        dbPath,
+      ]);
+      expect(report.status.source.kind).toBe("local");
+      expect(report.status.files.length).toBe(2);
       const zhHits = await searchQuotesSqlite(dbPath, "危險本身", 5);
       expect(zhHits.length).toBe(1);
       expect(zhHits[0].slug).toBe("breaking-bad");

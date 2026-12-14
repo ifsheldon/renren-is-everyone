@@ -8,7 +8,8 @@ Search and fetch subtitles from the **RenRen is Everyone** (`renren-archive/renr
 
 ## Quickstart (`bunx` / `npx`)
 
-Requires **Bun** (`>= 1.x`) or **Node.js** (`^22.15.0 || >=24.0.0`).
+Use **Bun** with SQLite FTS5 and Zstandard support or **Node.js** `^22.16.0 || >=24.0.0`.
+The Node.js 22.15.0 Linux binary lacks FTS5 support.
 
 ```bash
 # Search metadata catalog (~20 MiB catalog.parquet, prompts before downloading)
@@ -45,18 +46,40 @@ bun cli/dist/index.js --offline fetch 522700513c1ca6a8 -o india-special.ass
 ## Commands and options
 
 - `search` reads `catalog.parquet` and supports `--category`, `--year`, `--season`, `--episode`, `--lang`, `--script`, `--tmdb-id` and `--limit`.
+  Supply a title or at least one metadata filter.
+  The default limit is 20 and the maximum is 100.
+  Season and episode numbers can be zero.
+  `--refresh` requires online mode.
   Use `--lang zh-en` for bilingual Chinese and English or `--script chs` for Simplified Chinese.
   Within each title match tier, the CLI lists marked fragments and blank timelines after other variants.
 - `quote` reads `dialogue_fts.sqlite` and returns ranked matches with snippets and file variants.
   Queries of at least three characters use FTS5 trigrams.
   Shorter phrases require a slower scan.
   The default limit is 10 and the maximum is 25.
+- `pull` inspects the selected snapshot by default.
+  With `--catalog`, `--fts` or both, it refreshes the requested files online or validates existing files offline.
+  Add `--status` for a final summary.
+- `clean` removes managed index files after confirmation.
+  Select either `--catalog` or `--fts`, or omit both to remove both indexes.
 - `fetch` accepts a file ID, a unique SHA-256 prefix or an exact archive path.
   Offline retrieval needs the matching `data/*.parquet` shard under the cache directory.
   The CLI checks the selected row and its SHA-256 digest before returning the original bytes.
   Use `-o` to save binary subtitles.
   An existing regular output file will be overwritten.
   JSON output includes metadata and text, with null content for binary files.
+
+## JSON output
+
+With `--json`, successful commands emit one JSON value on stdout.
+Prompts and errors go to stderr.
+Every `pull` response has three fields, including when `--status` is combined with downloads.
+
+- `status` describes the final cache directory, source, verification policy, files, total bytes and directory existence.
+  Managed sources contain `repo`, `requestedRef` and the resolved `commit`.
+- `downloaded` lists absolute paths of files downloaded by this invocation.
+- `reused` lists absolute paths of requested files already present and verified offline.
+
+Status-only invocations leave both lists empty.
 
 ## Cache and network access
 
@@ -98,3 +121,5 @@ Avoid cleanup in a directory used by a running server.
 ## Verification
 
 Run `bun run lint`, `bun run typecheck`, `bun test` and `bun run build` in `cli/`.
+To inspect a local package, use `bun pm pack --destination ../.search-work`.
+The prepack hook rebuilds the executable with the release lock embedded.

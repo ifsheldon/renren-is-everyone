@@ -32,15 +32,16 @@
     "renren-sub-search": "dist/index.js"
   },
   "files": [
-    "dist",
+    "dist/index.js",
     "SKILL.md",
     "README.md"
   ],
   "engines": {
-    "node": "^22.15.0 || >=24.0.0"
+    "node": "^22.16.0 || >=24.0.0"
   },
   "scripts": {
     "build": "bun build src/index.ts --outfile dist/index.js --target node --format esm --packages external",
+    "prepack": "bun run build",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "lint": "biome check",

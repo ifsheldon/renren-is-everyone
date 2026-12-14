@@ -11,6 +11,7 @@ import {
 } from "./catalog.js";
 import { ensureCatalogParquet, ensureFtsSqlite } from "./download.js";
 import { searchQuotesSqlite } from "./fts.js";
+import { normalizeForSearch } from "./normalize.js";
 import {
   activateSnapshot,
   cleanSnapshot,
@@ -28,16 +29,51 @@ interface GlobalOptions {
   json: boolean;
 }
 
-function parseIntOpt(value: string, name: string): number {
+function parseIntOpt(
+  value: string,
+  name: string,
+  max = Number.MAX_SAFE_INTEGER,
+): number {
   const parsed = Number(value);
   if (
     !/^\d+$/.test(value) ||
     !Number.isSafeInteger(parsed) ||
-    (name === "limit" && parsed === 0)
+    parsed > max ||
+    (name !== "season" && name !== "episode" && parsed === 0)
   ) {
     throw new Error(`Invalid integer for --${name}: ${value}`);
   }
   return parsed;
+}
+
+function nonEmpty(value: string, name: string) {
+  if (!value.trim()) throw new Error(`Expected a nonempty ${name}`);
+  return value;
+}
+
+function filter(value: string | undefined, name: string, valid: RegExp) {
+  if (value === undefined) return;
+  const normalized = value.trim().toLowerCase();
+  if (!valid.test(normalized)) throw new Error(`Invalid --${name}`);
+  return normalized;
+}
+
+function subtitleKey(raw: string) {
+  const key = raw.trim();
+  if (/^[a-f0-9]{8,64}$/.test(key)) return key;
+  if (
+    !key.includes("/") ||
+    key.includes("\\") ||
+    path.win32.isAbsolute(key) ||
+    key
+      .split("/")
+      .some((segment) => !segment || segment === "." || segment === "..")
+  ) {
+    throw new Error(
+      "Expected a subtitle ID, SHA-256 prefix of 8 to 64 hex digits, or relative archive path",
+    );
+  }
+  return key;
 }
 
 const program = new Command();
@@ -72,7 +108,11 @@ program
     "Never perform network requests; use local renren-sub-search cache only",
     false,
   )
-  .option("--json", "Output machine-readable JSON", false);
+  .option("--json", "Output machine-readable JSON", false)
+  .hook("preAction", () => {
+    const { cacheDir } = program.opts<GlobalOptions>();
+    if (cacheDir !== undefined) nonEmpty(cacheDir, "--cache-dir");
+  });
 
 program
   .command("search")
@@ -93,7 +133,7 @@ program
   .option("--lang <lang>", "Filter language tag (e.g. zh, en, zh-en, de, fr)")
   .option("--script <script>", "Filter Chinese script (chs, cht, both, none)")
   .option("--tmdb-id <id>", "Filter TMDB numeric ID")
-  .option("--limit <n>", "Max results to return", "20")
+  .option("--limit <n>", "Max results to return (max 100)", "20")
   .option("--refresh", "Force refresh cached catalog.parquet", false)
   .action(
     async (
@@ -111,31 +151,50 @@ program
       },
     ) => {
       const globals = program.opts<GlobalOptions>();
+      if (globals.offline && cmdOpts.refresh)
+        throw new Error("--refresh requires online mode");
+      if (query !== undefined)
+        nonEmpty(normalizeForSearch(query), "search query");
+      const filters = {
+        category: filter(
+          cmdOpts.category,
+          "category",
+          /^(tv|movies|animation|documentaries|variety|courses|other|_unidentified_md5)$/,
+        ),
+        year:
+          cmdOpts.year === undefined
+            ? undefined
+            : parseIntOpt(cmdOpts.year, "year"),
+        season:
+          cmdOpts.season === undefined
+            ? undefined
+            : parseIntOpt(cmdOpts.season, "season"),
+        episode:
+          cmdOpts.episode === undefined
+            ? undefined
+            : parseIntOpt(cmdOpts.episode, "episode"),
+        lang: filter(cmdOpts.lang, "lang", /^[a-z]+(?:-[a-z]+)*$/),
+        script: filter(cmdOpts.script, "script", /^(chs|cht|both|none)$/),
+        tmdbId:
+          cmdOpts.tmdbId === undefined
+            ? undefined
+            : parseIntOpt(cmdOpts.tmdbId, "tmdb-id"),
+      };
+      if (
+        query === undefined &&
+        Object.values(filters).every((value) => value === undefined)
+      ) {
+        throw new Error("Provide a title or at least one metadata filter");
+      }
+      const limit = parseIntOpt(cmdOpts.limit, "limit", 100);
       const ctx = await resolveSnapshot(
         globals,
         cmdOpts.refresh ? "refresh" : "use",
       );
       const catalogPath = await ensureCatalogParquet(ctx);
-      const limit = Math.min(
-        Math.max(parseIntOpt(cmdOpts.limit, "limit"), 1),
-        100,
-      );
-
       const results = await searchCatalogParquet(catalogPath, {
         query,
-        category: cmdOpts.category,
-        year: cmdOpts.year ? parseIntOpt(cmdOpts.year, "year") : undefined,
-        season: cmdOpts.season
-          ? parseIntOpt(cmdOpts.season, "season")
-          : undefined,
-        episode: cmdOpts.episode
-          ? parseIntOpt(cmdOpts.episode, "episode")
-          : undefined,
-        lang: cmdOpts.lang,
-        script: cmdOpts.script,
-        tmdbId: cmdOpts.tmdbId
-          ? parseIntOpt(cmdOpts.tmdbId, "tmdb-id")
-          : undefined,
+        ...filters,
         limit,
       });
       await activateSnapshot(ctx);
@@ -172,9 +231,10 @@ program
   .option("--limit <n>", "Max works to return (max 25)", "10")
   .action(async (phrase: string, cmdOpts: { limit: string }) => {
     const globals = program.opts<GlobalOptions>();
+    nonEmpty(phrase, "quote");
+    const limit = parseIntOpt(cmdOpts.limit, "limit", 25);
     const ctx = await resolveSnapshot(globals);
     const dbPath = await ensureFtsSqlite(ctx);
-    const limit = parseIntOpt(cmdOpts.limit, "limit");
     const matches = await searchQuotesSqlite(dbPath, phrase, limit);
     await activateSnapshot(ctx);
 
@@ -217,9 +277,11 @@ program
   .option("-o, --output <file>", "Write output to file path instead of stdout")
   .action(async (idOrPath: string, cmdOpts: { output?: string }) => {
     const globals = program.opts<GlobalOptions>();
+    const key = subtitleKey(idOrPath);
+    if (cmdOpts.output !== undefined) nonEmpty(cmdOpts.output, "--output");
     const ctx = await resolveSnapshot(globals);
     const catalogPath = await ensureCatalogParquet(ctx);
-    const entry = await findCatalogEntry(catalogPath, idOrPath);
+    const entry = await findCatalogEntry(catalogPath, key);
 
     if (!entry) {
       throw new Error(`Subtitle entry not found in catalog: ${idOrPath}`);
@@ -288,45 +350,33 @@ program
         cmdOpts.catalog || cmdOpts.fts ? "refresh" : "inspect",
       );
 
-      if (cmdOpts.status || (!cmdOpts.catalog && !cmdOpts.fts)) {
-        const status = await getSnapshotStatus(ctx);
-        if (globals.json) {
-          process.stdout.write(`${JSON.stringify(status, null, 2)}\n`);
-        } else {
-          process.stdout.write(`Source: ${JSON.stringify(status.source)}\n`);
-          process.stdout.write(`Verification: ${status.verification}\n`);
-          process.stdout.write(`Cache dir: ${status.cacheDir}\n`);
-          if (status.files.length === 0) {
-            process.stdout.write("  (empty)\n");
-          } else {
-            for (const f of status.files) {
-              process.stdout.write(
-                `  - ${f.name}: ${formatBytes(f.sizeBytes)}\n`,
-              );
-            }
-            process.stdout.write(`Total: ${formatBytes(status.totalBytes)}\n`);
-          }
-        }
-        if (!cmdOpts.catalog && !cmdOpts.fts) {
-          return;
-        }
-      }
-
-      const pulled: string[] = [];
-      if (cmdOpts.catalog) {
-        pulled.push(await ensureCatalogParquet(ctx));
-      }
-      if (cmdOpts.fts) {
-        pulled.push(await ensureFtsSqlite(ctx));
-      }
+      const downloaded: string[] = [];
+      const reused: string[] = [];
+      // Online pull forces each requested download. Offline pull validates and reuses local files.
+      const ready = ctx.refresh ? downloaded : reused;
+      if (cmdOpts.catalog) ready.push(await ensureCatalogParquet(ctx));
+      if (cmdOpts.fts) ready.push(await ensureFtsSqlite(ctx));
       await activateSnapshot(ctx);
+      const status = await getSnapshotStatus(ctx);
 
       if (globals.json) {
-        process.stdout.write(`${JSON.stringify({ pulled }, null, 2)}\n`);
-      } else {
-        for (const p of pulled) {
-          process.stdout.write(`Ready: ${p}\n`);
+        process.stdout.write(
+          `${JSON.stringify({ status, downloaded, reused }, null, 2)}\n`,
+        );
+        return;
+      }
+      for (const p of downloaded) process.stdout.write(`Downloaded: ${p}\n`);
+      for (const p of reused) process.stdout.write(`Reused: ${p}\n`);
+      if (cmdOpts.status || ready.length === 0) {
+        process.stdout.write(`Source: ${JSON.stringify(status.source)}\n`);
+        process.stdout.write(`Verification: ${status.verification}\n`);
+        process.stdout.write(`Cache dir: ${status.cacheDir}\n`);
+        for (const file of status.files) {
+          process.stdout.write(
+            `  - ${file.name}: ${formatBytes(file.sizeBytes)}\n`,
+          );
         }
+        process.stdout.write(`Total: ${formatBytes(status.totalBytes)}\n`);
       }
     },
   );
@@ -344,6 +394,10 @@ program
   )
   .action(async (cmdOpts: { catalog: boolean; fts: boolean }) => {
     const globals = program.opts<GlobalOptions>();
+    if (cmdOpts.catalog && cmdOpts.fts)
+      throw new Error(
+        "Choose one cleanup filter or omit both to clean the selected snapshot",
+      );
     const ctx = await resolveSnapshot(globals, "inspect");
     const res = await cleanSnapshot(ctx, {
       catalogOnly: cmdOpts.catalog,
