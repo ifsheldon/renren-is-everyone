@@ -1,9 +1,11 @@
 import type { Database } from "bun:sqlite";
+import { pageUrl, SITE_ORIGIN } from "@/lib/site";
+import { CATEGORY_PAGE_SIZE, categoryPath } from "./category-pages";
 import { getReadOnlyDbWithMeta, SearchIndexUnavailableError } from "./database";
 import { getGalleryDataset } from "./gallery";
+import { WORK_CATEGORIES } from "./gallery-types";
 import { encodePathSegments } from "./subtitle-meta";
 
-export const SITEMAP_BASE_URL = "https://renren.alittlemagic.studio";
 export const SITEMAP_CHUNK_SIZE = 40_000;
 export const SITEMAP_CACHE_CONTROL =
   "public, max-age=86400, s-maxage=604800, stale-while-revalidate=604800";
@@ -127,14 +129,14 @@ export async function getSitemapIndex(pageSize = SITEMAP_CHUNK_SIZE): Promise<{
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
     "  <sitemap>",
-    `    <loc>${escapeXml(`${SITEMAP_BASE_URL}/sitemaps/sitemap-core.xml`)}</loc>`,
+    `    <loc>${escapeXml(`${SITE_ORIGIN}/sitemap-core.xml`)}</loc>`,
     "  </sitemap>",
   ];
 
   for (let i = 1; i <= fileShardCount; i++) {
     lines.push("  <sitemap>");
     lines.push(
-      `    <loc>${escapeXml(`${SITEMAP_BASE_URL}/sitemaps/sitemap-files-${i}.xml`)}</loc>`,
+      `    <loc>${escapeXml(`${SITE_ORIGIN}/sitemap-files-${i}.xml`)}</loc>`,
     );
     if (dbLastmod) {
       lines.push(`    <lastmod>${dbLastmod}</lastmod>`);
@@ -153,25 +155,25 @@ export async function getSitemapIndex(pageSize = SITEMAP_CHUNK_SIZE): Promise<{
 /** Generate core pages sitemap: gallery roots, archive categories, and gallery work pages. */
 export async function getCoreSitemapXml(): Promise<string> {
   const entries: UrlEntry[] = [
-    { loc: `${SITEMAP_BASE_URL}/`, changefreq: "weekly", priority: "1.0" },
-    { loc: `${SITEMAP_BASE_URL}/zh`, changefreq: "weekly", priority: "1.0" },
+    { loc: `${SITE_ORIGIN}/`, changefreq: "weekly", priority: "1.0" },
+    { loc: `${SITE_ORIGIN}/zh`, changefreq: "weekly", priority: "1.0" },
     {
-      loc: `${SITEMAP_BASE_URL}/directory`,
+      loc: `${SITE_ORIGIN}/directory`,
       changefreq: "monthly",
       priority: "0.8",
     },
     {
-      loc: `${SITEMAP_BASE_URL}/zh/directory`,
+      loc: `${SITE_ORIGIN}/zh/directory`,
       changefreq: "monthly",
       priority: "0.8",
     },
     {
-      loc: `${SITEMAP_BASE_URL}/search`,
+      loc: `${SITE_ORIGIN}/search`,
       changefreq: "monthly",
       priority: "0.8",
     },
     {
-      loc: `${SITEMAP_BASE_URL}/zh/search`,
+      loc: `${SITE_ORIGIN}/zh/search`,
       changefreq: "monthly",
       priority: "0.8",
     },
@@ -180,12 +182,12 @@ export async function getCoreSitemapXml(): Promise<string> {
   for (const cat of ARCHIVE_ROOT_CATEGORIES) {
     entries.push(
       {
-        loc: `${SITEMAP_BASE_URL}/file/${cat}`,
+        loc: `${SITE_ORIGIN}/file/${cat}`,
         changefreq: "monthly",
         priority: "0.7",
       },
       {
-        loc: `${SITEMAP_BASE_URL}/zh/file/${cat}`,
+        loc: `${SITE_ORIGIN}/zh/file/${cat}`,
         changefreq: "monthly",
         priority: "0.7",
       },
@@ -193,22 +195,35 @@ export async function getCoreSitemapXml(): Promise<string> {
   }
 
   const dataset = await getGalleryDataset();
+  const counts = new Map<string, number>();
   for (const work of dataset.works) {
+    counts.set(work.category, (counts.get(work.category) ?? 0) + 1);
     const workPath = `/gallery/${encodeURIComponent(work.category)}/${encodeURIComponent(work.slug)}`;
     entries.push(
       {
-        loc: `${SITEMAP_BASE_URL}${workPath}`,
+        loc: `${SITE_ORIGIN}${workPath}`,
         changefreq: "monthly",
         priority: "0.8",
       },
       {
-        loc: `${SITEMAP_BASE_URL}/zh${workPath}`,
+        loc: `${SITE_ORIGIN}/zh${workPath}`,
         changefreq: "monthly",
         priority: "0.8",
       },
     );
   }
 
+  for (const category of WORK_CATEGORIES) {
+    const pages = Math.ceil((counts.get(category) ?? 0) / CATEGORY_PAGE_SIZE);
+    for (let page = 1; page <= pages; page++) {
+      for (const lang of ["en", "zh"] as const) {
+        entries.push({
+          loc: pageUrl(lang, categoryPath(category, page)).href,
+          changefreq: "monthly",
+        });
+      }
+    }
+  }
   return renderUrlset(entries);
 }
 
@@ -254,9 +269,7 @@ export async function getFilesSitemapXml(
     }
     const encoded = encodePathSegments(row.path);
     lines.push("  <url>");
-    lines.push(
-      `    <loc>${escapeXml(`${SITEMAP_BASE_URL}/file/${encoded}`)}</loc>`,
-    );
+    lines.push(`    <loc>${escapeXml(`${SITE_ORIGIN}/file/${encoded}`)}</loc>`);
     lines.push("    <changefreq>yearly</changefreq>");
     lines.push("  </url>");
   }

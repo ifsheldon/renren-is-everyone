@@ -70,6 +70,21 @@ The reader matches both the file ID and the exact archive path to show the title
 If the index is missing or the path does not match, the reader uses the filename and still serves the original file.
 Binary tracks redirect to the download endpoint.
 
+## Gallery navigation and sitemaps
+
+The homepage keeps its interactive filters and links to server-rendered listings for each populated category.
+Each listing links to the titles on that page and all page numbers in its category.
+The first page uses `/gallery/movies` and subsequent pages use URLs such as `/gallery/movies?page=2`.
+The Chinese version adds the `/zh` prefix and preserves the page number.
+The homepage identifies the site with `WebSite` JSON-LD.
+Category and work pages include breadcrumb data, and work previews use gallery artwork when available.
+
+Submit [sitemap.xml](https://renren.alittlemagic.studio/sitemap.xml) as the sitemap index.
+It links to `/sitemap-core.xml` for both languages and `/sitemap-files-N.xml` for text subtitle readers.
+The listings and core sitemap share a page size of 96 releases.
+When refreshing cached sitemaps, purge the index and the root-level child URLs together.
+API responses, including raw downloads, send `X-Robots-Tag: noindex`.
+
 ## HTTP search
 
 ```bash

@@ -77,11 +77,16 @@ export function GalleryBrowser({ heroPool, initialPage, lang }: Props) {
       <main className="mx-auto max-w-7xl px-4 pb-20 pt-5 sm:px-8 sm:pt-7">
         {/* Quiet memorial preamble */}
         <div className="mb-5 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--gallery-text-secondary)]">
-          <p className="leading-relaxed">
-            {lang === "zh"
-              ? "致敬曾用热爱翻译世界的每一位人人字幕组志愿者 · 把好故事继续留在亮灯的放映室里"
-              : "A warm memorial archive honoring the volunteer translators & timers of RenRen YingShi"}
-          </p>
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <h1 className="font-display text-xl tracking-tight text-[var(--gallery-text-primary)]">
+              {lang === "zh" ? "人人字幕存档" : "RenRen Subtitle Archive"}
+            </h1>
+            <p>
+              {lang === "zh"
+                ? "致敬人人影视字幕组的每一位志愿者"
+                : "In tribute to the volunteers of RenRen YingShi"}
+            </p>
+          </div>
           <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--gallery-border)] bg-[var(--gallery-bg-surface)] px-3 py-1 font-mono text-[11px] tabular-nums text-[var(--gallery-text-muted)]">
             <span
               className="h-1.5 w-1.5 rounded-full bg-[var(--gallery-accent-warm)]"
@@ -180,9 +185,9 @@ export function GalleryBrowser({ heroPool, initialPage, lang }: Props) {
                 )}
               </div>
 
-              <h1 className="font-display text-3xl leading-tight tracking-tight text-[var(--gallery-text-primary)] sm:text-5xl">
+              <h2 className="font-display text-3xl leading-tight tracking-tight text-[var(--gallery-text-primary)] sm:text-5xl">
                 {heroTitle}
-              </h1>
+              </h2>
               {heroSubtitle &&
                 heroSubtitle.toLowerCase() !== heroTitle.toLowerCase() && (
                   <p className="mt-1 text-sm font-medium text-[var(--gallery-text-secondary)] sm:text-base">
@@ -465,6 +470,31 @@ export function GalleryBrowser({ heroPool, initialPage, lang }: Props) {
             </div>
           </>
         )}
+        <nav
+          aria-label={
+            lang === "zh"
+              ? "按分类浏览全部作品"
+              : "Browse all titles by category"
+          }
+          className="mt-10 flex flex-wrap items-center justify-center gap-x-5 gap-y-3 border-t border-[var(--gallery-border)] pt-6 text-sm text-[var(--gallery-text-secondary)]"
+        >
+          <span className="font-medium text-[var(--gallery-text-primary)]">
+            {lang === "zh" ? "分类索引" : "Browse by category"}
+          </span>
+          {WORK_CATEGORIES.filter((cat) => categoryCounts[cat] > 0).map(
+            (cat) => (
+              <Link
+                key={cat}
+                href={`${galleryBase}/${cat}`}
+                className="hover:text-[var(--gallery-accent-warm)] hover:underline"
+              >
+                {lang === "zh"
+                  ? CATEGORY_META[cat].labelZh
+                  : CATEGORY_META[cat].labelEn}
+              </Link>
+            ),
+          )}
+        </nav>
       </main>
     </div>
   );

@@ -443,3 +443,44 @@ test("English and Chinese pages render current totals, release links, and locali
       fs.writeFileSync(file, backup);
     }
   }));
+
+test("the gallery and its category pages link to distinct releases in both languages before hydration", () =>
+  withGallery(async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { galleryHome, workMetadata } = await import(
+      "@/components/gallery/GalleryPages"
+    );
+    const { categoryListing, categoryMetadata } = await import(
+      "@/components/gallery/CategoryListing"
+    );
+    for (const lang of ["en", "zh"] as const) {
+      const path = lang === "zh" ? "/zh/gallery/movies" : "/gallery/movies";
+      const home = renderToStaticMarkup(await galleryHome(lang));
+      expect(home).toContain(`href="${path}"`);
+      const props = {
+        params: Promise.resolve({ category: "movies" }),
+        searchParams: Promise.resolve({}),
+      };
+      const body = renderToStaticMarkup(await categoryListing(props, lang));
+      const m = await categoryMetadata(props, lang);
+      expect(String(m.alternates?.canonical)).toBe(
+        `https://renren.alittlemagic.studio${path}`,
+      );
+      for (const movie of [first, second]) {
+        expect(body).toContain(`href="${path}/${movie.slug}"`);
+        const detail = await workMetadata(
+          { params: Promise.resolve({ category: "movies", slug: movie.slug }) },
+          lang,
+        );
+        expect(String(detail.alternates?.canonical)).toBe(
+          `https://renren.alittlemagic.studio${path}/${movie.slug}`,
+        );
+        expect(detail.title).toContain(String(movie.year));
+        expect(detail.description).toContain(String(movie.subtitleCount));
+      }
+      for (const page of ["2", "0", "01", "1e2", ["1", "2"]]) {
+        const invalid = { ...props, searchParams: Promise.resolve({ page }) };
+        await expect(categoryListing(invalid, lang)).rejects.toThrow("404");
+      }
+    }
+  }));

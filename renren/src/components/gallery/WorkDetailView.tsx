@@ -109,7 +109,12 @@ export function WorkDetailView({ work, tree, related, lang }: Props) {
                   style={{ backgroundColor: meta.colorVar }}
                   aria-hidden="true"
                 />
-                <span>{lang === "zh" ? meta.labelZh : meta.labelEn}</span>
+                <Link
+                  className="hover:underline"
+                  href={`${lang === "zh" ? "/zh" : ""}/gallery/${work.category}`}
+                >
+                  {lang === "zh" ? meta.labelZh : meta.labelEn}
+                </Link>
               </span>
               <span className="text-[var(--gallery-text-muted)]">/</span>
               <span className="truncate font-medium text-[var(--gallery-text-primary)]">

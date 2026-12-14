@@ -23,7 +23,9 @@
 
 ## 1. Zero-Download Online Web, HTTP API & Public MCP
 
-Explore the bilingual poster gallery and directory online at **[renren.alittlemagic.studio](https://renren.alittlemagic.studio)** (`/` for English and `/zh` for Chinese), or query the archive directly without downloading gigabytes of data:
+Explore the poster gallery in [English](https://renren.alittlemagic.studio/) or [Chinese](https://renren.alittlemagic.studio/zh).
+The category links below the gallery open numbered pages you can bookmark or share, including [Movies](https://renren.alittlemagic.studio/gallery/movies) and [TV Series](https://renren.alittlemagic.studio/gallery/tv).
+You can also query the archive directly without downloading the dataset.
 
 - **HTTP Search API**:
   - Metadata & title/episode search: `GET https://renren.alittlemagic.studio/api/search?q=绝命毒师&mode=meta&limit=20`

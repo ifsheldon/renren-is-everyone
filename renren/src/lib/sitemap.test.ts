@@ -141,13 +141,13 @@ describe("dynamic sitemap route handlers", () => {
         "s-maxage=604800",
       );
       const indexXml = await indexResp.text();
-      expect(indexXml).toContain(
-        "<loc>https://renren.alittlemagic.studio/sitemaps/sitemap-core.xml</loc>",
-      );
-      expect(indexXml).toContain(
-        "<loc>https://renren.alittlemagic.studio/sitemaps/sitemap-files-1.xml</loc>",
-      );
-      expect(indexXml.includes("sitemap-files-2.xml")).toBe(false);
+      // Every child must sit at the site root so it can cover unrelated URL trees.
+      expect(
+        Array.from(indexXml.matchAll(/<loc>([^<]+)<\/loc>/g), (m) => m[1]),
+      ).toEqual([
+        "https://renren.alittlemagic.studio/sitemap-core.xml",
+        "https://renren.alittlemagic.studio/sitemap-files-1.xml",
+      ]);
 
       const coreResp = await sitemapShardGet(new Request("http://localhost"), {
         params: Promise.resolve({ name: "sitemap-core.xml" }),
@@ -172,6 +172,12 @@ describe("dynamic sitemap route handlers", () => {
       expect(coreXml).toContain(
         "<loc>https://renren.alittlemagic.studio/file/tv</loc>",
       );
+      for (const prefix of ["", "/zh"]) {
+        const base = `https://renren.alittlemagic.studio${prefix}/gallery`;
+        expect(coreXml).toContain(`<loc>${base}/tv</loc>`);
+        expect(coreXml.includes(`<loc>${base}/tv?page=`)).toBe(false);
+        expect(coreXml.includes(`<loc>${base}/movies</loc>`)).toBe(false);
+      }
       expect(coreXml).toContain(
         "<loc>https://renren.alittlemagic.studio/gallery/tv/breaking-bad</loc>",
       );
