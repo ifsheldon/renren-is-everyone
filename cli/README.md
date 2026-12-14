@@ -1,13 +1,36 @@
 # renren-sub-search
 
-Search the Ren Ren is Everyone subtitle archive by title, season, language or dialogue.
-The public dataset and package release are pending.
-The examples below use the local snapshot exclusively.
+Search and fetch subtitles from the **RenRen is Everyone** (`renren-archive/renren-subtitles`) archive by title, season/episode, language, TMDB ID, or dialogue quote.
 
-## Build and search
+- Web & API: <https://renren.alittlemagic.studio>
+- Stateless MCP endpoint: `https://renren.alittlemagic.studio/api/mcp`
+- Hugging Face Dataset: <https://huggingface.co/datasets/renren-archive/renren-subtitles>
 
-Run from the repository root with Bun installed.
-The built CLI also supports Node.js 22.15 through 22.x, or Node.js 24 and later.
+## Quickstart (`bunx` / `npx`)
+
+Requires **Bun** (`>= 1.x`) or **Node.js** (`^22.15.0 || >=24.0.0`).
+
+```bash
+# Search metadata catalog (~20 MiB catalog.parquet, prompts before downloading)
+bunx renren-sub-search search "絕命毒師" --season 3 --episode 1 --limit 3
+npx renren-sub-search search "Top Gear India Special" --limit 1
+
+# Full-text dialogue search (~3.07 GiB compressed SQLite FTS5 index, expanded ~5.38 GiB)
+bunx renren-sub-search quote "凜冬將至" --limit 5
+
+# Fetch a subtitle file by catalog id, sha256 prefix, or archive path
+bunx renren-sub-search fetch 522700513c1ca6a8 -o india-special.ass
+
+# Inspect or clean the local renren-sub-search cache
+bunx renren-sub-search pull --status
+bunx renren-sub-search clean --fts
+```
+
+Interactive downloads and cache deletions prompt for confirmation. For non-interactive scripts or agents (with user consent), pass `--allow-download` for network downloads or `-y` / `--yes` for both downloads and `clean`.
+
+## Local offline snapshot
+
+When running against a local repository snapshot (with `catalog.parquet`, `dialogue_fts.sqlite`, and `data/*.parquet` already present):
 
 ```bash
 (cd cli && bun install --frozen-lockfile && bun run build)
@@ -18,6 +41,8 @@ bun cli/dist/index.js --offline search "Top Gear India Special" --limit 1
 bun cli/dist/index.js --offline quote "凜冬將至" --limit 5
 bun cli/dist/index.js --offline fetch 522700513c1ca6a8 -o india-special.ass
 ```
+
+## Commands and options
 
 - `search` reads `catalog.parquet` and supports `--category`, `--year`, `--season`, `--episode`, `--lang`, `--script`, `--tmdb-id` and `--limit`.
   Use `--lang zh-en` for bilingual Chinese and English or `--script chs` for Simplified Chinese.

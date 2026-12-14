@@ -2,9 +2,34 @@
   "name": "renren-sub-search",
   "version": "0.1.0",
   "description": "Search and fetch subtitles from the RenRen is Everyone Hugging Face Parquet & FTS5 dataset.",
+  "license": "MIT",
+  "author": "ifsheldon",
+  "homepage": "https://renren.alittlemagic.studio",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ifsheldon/renren-is-everyone.git",
+    "directory": "cli"
+  },
+  "bugs": {
+    "url": "https://github.com/ifsheldon/renren-is-everyone/issues"
+  },
+  "keywords": [
+    "subtitles",
+    "renren",
+    "yyets",
+    "parquet",
+    "fts5",
+    "sqlite",
+    "huggingface",
+    "cli",
+    "mcp"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "bin": {
-    "renren-sub-search": "./dist/index.js"
+    "renren-sub-search": "dist/index.js"
   },
   "files": [
     "dist",
