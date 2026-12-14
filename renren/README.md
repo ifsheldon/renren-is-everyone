@@ -2,13 +2,16 @@
 
 ## Run locally
 
+First follow the [local build instructions](../README.md#5-self-hosting--local-development) and keep `STAGE` set to the absolute dataset directory.
 Run these commands in `renren/`.
 The server uses Bun's built-in SQLite driver.
 
 ```bash
 bun install --frozen-lockfile
 export SUBTITLE_DIR="$PWD/../subtitle-backup-organized"
-export SUBTITLE_DB_PATH="$PWD/../data/dialogue_fts.sqlite"
+# Use the matching pair built in the root README.
+export SUBTITLE_DB_PATH="$STAGE/dialogue_fts.sqlite"
+export GALLERY_DATA_PATH="$STAGE/gallery-catalog.json"
 bun --bun run dev
 ```
 
@@ -25,7 +28,8 @@ The full site expects `renren/data/gallery-catalog.json` or an explicit `GALLERY
 The gallery and SQLite snapshot IDs must match.
 
 ```bash
-uv run --no-project scripts/build_gallery_catalog.py --offline --db data/dialogue_fts.sqlite --output renren/data/gallery-catalog.json
+uv run --no-project scripts/build_gallery_catalog.py --offline --db "$STAGE/dialogue_fts.sqlite" --output "$STAGE/gallery-catalog.json"
+uv run --no-project scripts/verify_search.py "$STAGE" --gallery "$STAGE/gallery-catalog.json" --gallery-only
 ```
 
 The offline builder needs no credentials.
@@ -42,6 +46,10 @@ It caches successful lookups and confirmed misses under `.search-work/tmdb-cache
 Override the cache parent with `--cache-dir` and the archive directory with `--root`.
 Authentication failures and exhausted retries abort the build without replacing the previous output.
 Keep local metadata and credentials out of Git.
+
+`GET /api/gallery` returns a `snapshotId`.
+Use it as the `snapshot` query parameter on subsequent pages to avoid combining results from different builds.
+Missing or mismatched data returns an uncached HTTP 503 on the gallery API and the core sitemap.
 
 ## HTTP search
 
@@ -94,11 +102,21 @@ Binary `.sup` files return a download link and no text.
 
 ## Docker and access limits
 
-From the repository root, check that `subtitle-backup-organized/`, `renren/data/gallery-catalog.json` and `data/dialogue_fts.sqlite` exist.
-Run `docker compose config --quiet` to validate configuration.
-When deploying, `docker compose up -d --build` serves the site on port 3006.
-The raw SQLite file is mounted read-only at `/data/subtitles.sqlite`.
-Recreate the container after replacing a bind-mounted database file.
+Compose mounts the archive, the SQLite database and one gallery file read-only.
+The default host paths are `subtitle-backup-organized/`, `data/dialogue_fts.sqlite` and `renren/data/gallery-catalog.json`.
+Use the following settings from the repository root to select a verified pair in a separate staging directory.
+
+```bash
+export RENREN_INDEX_PATH="$STAGE/dialogue_fts.sqlite"
+export RENREN_GALLERY_PATH="$STAGE/gallery-catalog.json"
+docker compose config --quiet
+```
+
+The container reads the files at `/data/subtitles.sqlite` and `/app/data/gallery-catalog.json`.
+Before deployment, retain the previous image, mount paths and proxy settings together.
+For a planned rollout, use the same environment and run `docker compose up -d --build --force-recreate` so both file mounts change together.
+Verify both locales, gallery counts, title search, quote search and a binary download before retiring the previous set.
+To roll back, restore the prior image and Compose configuration including both paths and recreate the service with `--no-build`.
 
 Expose the origin only through a trusted proxy that sets or replaces client IP headers.
 Compose publishes only `127.0.0.1:3006` for a tunnel running on the host.

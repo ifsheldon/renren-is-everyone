@@ -16,21 +16,21 @@
 | :--- | :--- |
 | **Total Subtitle Files** | **317,940** (`25.69 GiB` raw) across TV, Movies, Animation, Documentaries, Variety, and Open Courses |
 | **Formats** | `.srt`, `.ass`, `.ssa`, `.sub` (100% clean UTF-8) + **105** lossless Blu-ray PGS `.sup` (with **34** transcribed `.ass` companions for text-less `.sup` episodes) |
-| **Full-Text Corpus** | **41,911** deduplicated representative works/episodes indexed with SQLite FTS5 (`trigram`) & OpenCC Traditional ↔ Simplified normalization |
+| **Published v1.0.0 full-text corpus** | **41,911** deduplicated representative works/episodes indexed with SQLite FTS5 (`trigram`) & OpenCC Traditional ↔ Simplified normalization |
 | **Hugging Face Release** | [`renren-archive/renren-subtitles`](https://huggingface.co/datasets/renren-archive/renren-subtitles) — `catalog.parquet` (**20.19 MiB**) + **61** Zstd `data/*.parquet` shards (**3.06 GiB**) + `dialogue_fts.sqlite.zst` (**3.07 GiB**) |
 
 ---
 
 ## 1. Zero-Download Online Web, HTTP API & Public MCP
 
-Explore the bilingual poster gallery and directory online at **[renren.alittlemagic.studio](https://renren.alittlemagic.studio)** (`/en` & `/zh`, warm daylight & dark screening-room themes), or query the archive directly without downloading gigabytes of data:
+Explore the bilingual poster gallery and directory online at **[renren.alittlemagic.studio](https://renren.alittlemagic.studio)** (`/` for English and `/zh` for Chinese), or query the archive directly without downloading gigabytes of data:
 
 - **HTTP Search API**:
   - Metadata & title/episode search: `GET https://renren.alittlemagic.studio/api/search?q=绝命毒师&mode=meta&limit=20`
   - Dialogue quote reverse lookup: `GET https://renren.alittlemagic.studio/api/search?q=winter+is+coming&mode=quote&limit=10`
 - **Public Stateless Streamable HTTP MCP** (no API key required):
   - Endpoint: `POST https://renren.alittlemagic.studio/api/mcp`
-  - Tools: `search_subtitles`, `search_quotes`, `get_subtitle` (paginated text preview up to 200 lines / 100 KiB, or direct `/file/...` URL for binary `.sup`)
+  - Tools: `search_subtitles`, `search_quotes`, `get_subtitle` (paginated text preview up to 200 lines / 100 KiB, or direct `/api/download/...` URL for binary `.sup`)
 
 ```json
 {
@@ -47,7 +47,12 @@ Explore the bilingual poster gallery and directory online at **[renren.alittlema
 
 ## 2. Agent & Terminal CLI (`renren-sub-search`)
 
-`cli/` provides a zero-native-compile TypeScript CLI (`bunx` / `npx` on Node ≥ 22.5 or Bun) backed by Hugging Face Parquet + SQLite FTS5. It always prompts `[y/N]` (or requires `-y` / `--yes`) before downloading caches into `~/.cache/renren-sub-search`.
+Use Bun or Node.js `^22.16.0 || >=24.0.0` with SQLite FTS5 and Zstandard support.
+The CLI resolves one dataset commit per command and keeps managed snapshots separate by repository and revision.
+Interactive downloads require confirmation.
+Use `--allow-download` for unattended downloads or `--yes` to authorize downloads and cache deletion.
+Use `pull --status` to check the current snapshot and its verification policy.
+An explicit flat directory with `--offline --cache-dir` is local input and is protected from `clean`.
 
 ```bash
 # Search titles, seasons, episodes, languages, or zh_script (chs/cht)
@@ -56,13 +61,13 @@ bunx renren-sub-search --yes search "絕命毒師" --season 3 --episode 1 --limi
 # Reverse-lookup a work from a Chinese or English dialogue quote
 bunx renren-sub-search --yes quote "winter is coming" --limit 5
 
-# Fetch a single original subtitle via HTTP Range (~1–2 MiB Row Group only)
+# Fetch one original subtitle using the relevant Parquet row group
 bunx renren-sub-search --yes fetch 522700513c1ca6a8 -o top-gear-india-special.ass
 
 # Work offline against cached data or inspect/clean cache
 bunx renren-sub-search pull --status
 bunx renren-sub-search --offline quote "凛冬将至"
-bunx renren-sub-search --yes clean
+bunx renren-sub-search clean --fts
 ```
 
 To run the CLI directly from this repository snapshot against `data/`:
@@ -100,25 +105,59 @@ Prefer full peer-to-peer folder sync of the raw subtitle files?
 
 ## 5. Self-Hosting & Local Development
 
-### Web App (`renren/`, Next.js 16 + Bun)
+### Build a matching web snapshot
 
-Run under Bun so built-in `bun:sqlite` is available:
+The CLI can read the published v1.0.0 index.
+The current web app needs a release-aware SQLite index and a gallery built from the same snapshot.
+Build from the matching `data/catalog.parquet`, `data/data/*.parquet` shards and `subtitle-backup-organized/` archive.
+Keep the previous index and gallery in place while preparing a new pair.
 
-```bash
-cd renren
-bun install --frozen-lockfile
-export SUBTITLE_DIR="$PWD/../subtitle-backup-organized"
-export SUBTITLE_DB_PATH="$PWD/../data/dialogue_fts.sqlite"
-bun --bun run dev
-```
-
-Or deploy via Docker Compose (`./subtitle-backup-organized`, `./renren/data`, and `./data/dialogue_fts.sqlite` mounted `:ro`):
+Run these commands from the repository root on Linux.
+The builder refuses to overwrite an existing SQLite file.
+The optional ranking report lists route changes, split releases and proposed track changes without building SQLite.
 
 ```bash
-docker compose up -d --build
+set -eu
+mkdir -p .search-work
+STAGE="$(mktemp -d "$PWD/.search-work/candidate.XXXXXXXX")"
+export STAGE
+cp --reflink=auto -P data/catalog.parquet "$STAGE/catalog.parquet"
+cp --reflink=auto -RP data/data "$STAGE/data"
+
+# Optional review before building
+uv run --no-project scripts/build_dialogue_fts.py "$STAGE/catalog.parquet" --report-only \
+  --root subtitle-backup-organized > "$STAGE/ranking.jsonl"
+
+uv run --no-project scripts/build_dialogue_fts.py "$STAGE/catalog.parquet" \
+  --root subtitle-backup-organized --output "$STAGE/dialogue_fts.sqlite"
+uv run --no-project scripts/build_gallery_catalog.py --offline \
+  --db "$STAGE/dialogue_fts.sqlite" --root subtitle-backup-organized \
+  --output "$STAGE/gallery-catalog.json"
+uv run --no-project scripts/verify_search.py "$STAGE" \
+  --root subtitle-backup-organized --gallery "$STAGE/gallery-catalog.json"
 ```
 
-See [renren/README.md](./renren/README.md) and [docs/DESIGN.md](./docs/DESIGN.md) for architecture details and design guidelines.
+To reuse existing artwork and quotes offline, add `--metadata-input "$PWD/renren/data/gallery-catalog.json"` to the gallery command.
+The builder skips conflicting release years and checks that each quote belongs to the selected folder.
+The verifier compares archive bytes, catalog metadata, Parquet contents, cleaned dialogue, release membership and gallery counts.
+The local rebuild of the reviewed catalog contains 41,945 dialogue documents and 5,861 gallery releases.
+The published index remains pinned in [dataset-lock.json](./dataset-lock.json).
+
+### Start the website
+
+Use the same shell with `STAGE` set to the absolute snapshot directory.
+Bun runs SQLite and the search workers.
+
+```bash
+export SUBTITLE_DIR="$PWD/subtitle-backup-organized"
+export SUBTITLE_DB_PATH="$STAGE/dialogue_fts.sqlite"
+export GALLERY_DATA_PATH="$STAGE/gallery-catalog.json"
+(cd renren && bun install --frozen-lockfile && bun --bun run dev)
+```
+
+For Docker Compose, select the same two files with `RENREN_INDEX_PATH` and `RENREN_GALLERY_PATH`.
+The default origin listens on host loopback and ignores forwarded IP headers.
+See the [server guide](./renren/README.md) for the proxy trust modes, MCP browser origins and instructions for switching or rolling back both mounts.
 
 ### Shared search code
 
@@ -129,20 +168,18 @@ After editing `scripts/normalize.ts.in`, `scripts/quote_ranking.sql` or the inde
 ```bash
 uv run --no-project scripts/generate_search_assets.py
 uv run --no-project scripts/generate_search_assets.py --check
-bun test scripts/search-parity.test.ts
+bun test --timeout 30000 scripts/search-parity.test.ts
 ```
 
-### Index Rebuild & End-to-End Verification
+### Local checks
 
 ```bash
-# Rebuild SQLite FTS5 from a matching catalog.parquet and subtitle-backup-organized/
-uv run --no-project scripts/build_dialogue_fts.py data/catalog.parquet --output data/dialogue_fts.sqlite
-
-# Run full archive, Parquet, and SQLite verification + test suites
-uv run --no-project scripts/verify_search.py data
+uv run --no-project scripts/test_release_identity.py
 uv run --no-project scripts/test_build_dialogue_fts.py
-(cd renren && bun run lint && bun test && bun --bun run build)
-(cd cli && bun run lint && bun test)
+uv run --no-project scripts/test_gallery_build.py
+(cd renren && bun run lint && bunx tsc --noEmit && bun test && bun --bun run build)
+(cd cli && bun run lint && bun run typecheck && bun test && bun run build)
+docker compose config --quiet
 ```
 
 ---

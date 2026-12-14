@@ -15,10 +15,20 @@ services:
     ports:
       - "127.0.0.1:3006:3006"
     volumes:
-      - ./subtitle-backup-organized:/subtitle-backup-organized:ro
-      - ./renren/data:/app/data:ro
       - type: bind
-        source: ./data/dialogue_fts.sqlite
+        source: ./subtitle-backup-organized
+        target: /subtitle-backup-organized
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${RENREN_GALLERY_PATH:-./renren/data/gallery-catalog.json}
+        target: /app/data/gallery-catalog.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${RENREN_INDEX_PATH:-./data/dialogue_fts.sqlite}
         target: /data/subtitles.sqlite
         read_only: true
         bind:
