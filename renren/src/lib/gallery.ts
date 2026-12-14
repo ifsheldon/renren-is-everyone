@@ -4,6 +4,8 @@ import path from "node:path";
 import {
   type EpisodeGroup,
   type GalleryDataset,
+  type GalleryPageResponse,
+  type GallerySortKey,
   type GalleryWork,
   isValidCategory,
   type SeasonGroup,
@@ -11,12 +13,15 @@ import {
   type WorkCategory,
   type WorkSubtitleTree,
 } from "./gallery-types";
+import { tradToSimp } from "./normalize";
 import { detectSubtitleLanguage } from "./subtitle-meta";
 
 export type {
   EpisodeGroup,
   FeaturedQuote,
   GalleryDataset,
+  GalleryPageResponse,
+  GallerySortKey,
   GalleryWork,
   SeasonGroup,
   SubtitleFileMeta,
@@ -25,12 +30,21 @@ export type {
   WorkCategory,
   WorkSubtitleTree,
 } from "./gallery-types";
-export { isValidCategory, WORK_CATEGORIES } from "./gallery-types";
+export {
+  GALLERY_SORT_KEYS,
+  isValidCategory,
+  WORK_CATEGORIES,
+} from "./gallery-types";
 export { detectSubtitleLanguage } from "./subtitle-meta";
 
 const DEFAULT_SUBTITLE_DIR = path.join(
   /*turbopackIgnore: true*/ process.cwd(),
   "../subtitle-backup-organized",
+);
+
+const DEFAULT_GALLERY_CATALOG_PATH = path.join(
+  /*turbopackIgnore: true*/ process.cwd(),
+  "data/gallery-catalog.json",
 );
 
 const DEFAULT_GALLERY_DATA_PATH = path.join(
@@ -44,6 +58,12 @@ interface DatasetCache {
   filePath: string;
   mtimeMs: number;
   data: GalleryDataset;
+  byKey: Map<string, GalleryWork>;
+  byRelPath: Map<string, GalleryWork>;
+  byCategory: Record<WorkCategory, GalleryWork[]>;
+  categoryCounts: Record<WorkCategory, number>;
+  heroPool: GalleryWork[];
+  searchHaystacks: string[];
 }
 
 let datasetCache: DatasetCache | null = null;
@@ -53,39 +73,141 @@ function getSubtitleRoot(customRoot?: string): string {
 }
 
 function getDatasetPath(): string {
-  return process.env.GALLERY_DATA_PATH ?? DEFAULT_GALLERY_DATA_PATH;
+  if (process.env.GALLERY_DATA_PATH) {
+    return process.env.GALLERY_DATA_PATH;
+  }
+  if (
+    fsSync.existsSync(/*turbopackIgnore: true*/ DEFAULT_GALLERY_CATALOG_PATH)
+  ) {
+    return DEFAULT_GALLERY_CATALOG_PATH;
+  }
+  return DEFAULT_GALLERY_DATA_PATH;
 }
 
-/**
- * Load the local TMDB pilot dataset with mtime invalidation so refreshes apply automatically.
- */
-export async function getGalleryDataset(): Promise<GalleryDataset> {
+function emptyCategoryCounts(): Record<WorkCategory, number> {
+  return {
+    tv: 0,
+    movies: 0,
+    animation: 0,
+    documentaries: 0,
+    variety: 0,
+    courses: 0,
+  };
+}
+
+function emptyCategoryBuckets(): Record<WorkCategory, GalleryWork[]> {
+  return {
+    tv: [],
+    movies: [],
+    animation: [],
+    documentaries: [],
+    variety: [],
+    courses: [],
+  };
+}
+
+function buildDatasetCache(
+  filePath: string,
+  mtimeMs: number,
+  data: GalleryDataset,
+): DatasetCache {
+  const byKey = new Map<string, GalleryWork>();
+  const byRelPath = new Map<string, GalleryWork>();
+  const byCategory = emptyCategoryBuckets();
+  const categoryCounts = emptyCategoryCounts();
+  const featuredHero: GalleryWork[] = [];
+  const backdropFallback: GalleryWork[] = [];
+  const searchHaystacks: string[] = new Array(data.works.length);
+
+  for (let i = 0; i < data.works.length; i += 1) {
+    const w = data.works[i];
+    byKey.set(`${w.category}/${w.slug}`, w);
+    if (w.relPath) {
+      byRelPath.set(w.relPath, w);
+    }
+    if (isValidCategory(w.category)) {
+      byCategory[w.category].push(w);
+      categoryCounts[w.category] += 1;
+    }
+    if (w.backdropPath) {
+      if (w.isHeroFeatured && featuredHero.length < 30) {
+        featuredHero.push(w);
+      } else if (backdropFallback.length < 10) {
+        backdropFallback.push(w);
+      }
+    }
+    const raw = [
+      w.titleZh,
+      w.titleEn,
+      w.originalTitle ?? "",
+      w.slug,
+      ...(w.aliases ?? []),
+      ...w.genresZh,
+      ...w.genresEn,
+    ]
+      .join(" ")
+      .toLowerCase();
+    searchHaystacks[i] = tradToSimp(raw);
+  }
+
+  const heroPool =
+    featuredHero.length > 0
+      ? featuredHero
+      : backdropFallback.length > 0
+        ? backdropFallback
+        : data.works.slice(0, 10);
+
+  return {
+    filePath,
+    mtimeMs,
+    data,
+    byKey,
+    byRelPath,
+    byCategory,
+    categoryCounts,
+    heroPool,
+    searchHaystacks,
+  };
+}
+
+async function loadDatasetCache(): Promise<DatasetCache> {
   const filePath = getDatasetPath();
   try {
-    const stats = await fs.stat(filePath);
+    const stats = await fs.stat(/*turbopackIgnore: true*/ filePath);
     if (
       datasetCache &&
       datasetCache.filePath === filePath &&
       datasetCache.mtimeMs === stats.mtimeMs
     ) {
-      return datasetCache.data;
+      return datasetCache;
     }
-    const raw = await fs.readFile(filePath, "utf-8");
+    const raw = await fs.readFile(/*turbopackIgnore: true*/ filePath, "utf-8");
     const parsed = JSON.parse(raw) as GalleryDataset;
-    datasetCache = {
-      filePath,
-      mtimeMs: stats.mtimeMs,
-      data: parsed,
-    };
-    return parsed;
+    const built = buildDatasetCache(filePath, stats.mtimeMs, parsed);
+    datasetCache = built;
+    return built;
   } catch {
-    return {
+    const fallback: GalleryDataset = {
       generatedAt: "",
       totalArchiveWorks: 5810,
-      totalArchiveSubtitles: 317906,
+      totalArchiveSubtitles: 317940,
       works: [],
     };
+    return buildDatasetCache(filePath, 0, fallback);
   }
+}
+
+/** Reset cached gallery catalog state cleanly for isolated unit tests. */
+export function resetGalleryCacheForTest(): void {
+  datasetCache = null;
+}
+
+/**
+ * Load the local TMDB gallery dataset with mtime invalidation so refreshes apply automatically.
+ */
+export async function getGalleryDataset(): Promise<GalleryDataset> {
+  const cache = await loadDatasetCache();
+  return cache.data;
 }
 
 export async function getGalleryWork(
@@ -95,12 +217,8 @@ export async function getGalleryWork(
   if (!isValidCategory(category)) {
     return null;
   }
-  const dataset = await getGalleryDataset();
-  return (
-    dataset.works.find(
-      (work) => work.category === category && work.slug === slug,
-    ) ?? null
-  );
+  const cache = await loadDatasetCache();
+  return cache.byKey.get(`${category}/${slug}`) ?? null;
 }
 
 /**
@@ -110,31 +228,51 @@ export async function getRelatedWorks(
   work: GalleryWork,
   limit = 6,
 ): Promise<GalleryWork[]> {
-  const dataset = await getGalleryDataset();
+  const cache = await loadDatasetCache();
   const targetGenres = new Set(work.genresEn);
 
-  const scored = dataset.works
-    .filter((candidate) => candidate.id !== work.id)
-    .map((candidate) => {
-      let score = 0;
-      if (candidate.category === work.category) score += 10;
-      if (candidate.posterPath) score += 3;
-      for (const genre of candidate.genresEn) {
-        if (targetGenres.has(genre)) score += 2;
+  const scoreCandidate = (candidate: GalleryWork): number => {
+    let score = 0;
+    if (candidate.category === work.category) score += 10;
+    if (candidate.posterPath) score += 3;
+    for (const genre of candidate.genresEn) {
+      if (targetGenres.has(genre)) score += 2;
+    }
+    if (
+      work.year !== null &&
+      candidate.year !== null &&
+      Math.abs(work.year - candidate.year) <= 5
+    ) {
+      score += 1;
+    }
+    return score;
+  };
+
+  // Prefer scanning the target work's own category first so 5,700+ work catalogs stay fast
+  const sameCategory = cache.byCategory[work.category];
+  const pool =
+    sameCategory.length > limit + 1 ? sameCategory : cache.data.works;
+
+  const scored: { candidate: GalleryWork; score: number }[] = [];
+  for (const candidate of pool) {
+    if (candidate.id === work.id) continue;
+    scored.push({ candidate, score: scoreCandidate(candidate) });
+  }
+
+  // Top up from remaining works only when the same-category pool was smaller than limit
+  if (scored.length < limit && pool !== cache.data.works) {
+    for (const candidate of cache.data.works) {
+      if (candidate.id === work.id || candidate.category === work.category) {
+        continue;
       }
-      if (
-        work.year !== null &&
-        candidate.year !== null &&
-        Math.abs(work.year - candidate.year) <= 5
-      ) {
-        score += 1;
-      }
-      return { candidate, score };
-    })
-    .sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      return (b.candidate.voteAverage ?? 0) - (a.candidate.voteAverage ?? 0);
-    });
+      scored.push({ candidate, score: scoreCandidate(candidate) });
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return (b.candidate.voteAverage ?? 0) - (a.candidate.voteAverage ?? 0);
+  });
 
   return scored.slice(0, limit).map((item) => item.candidate);
 }
@@ -149,8 +287,102 @@ export async function findGalleryWorkByRelPath(
   if (!normalized) {
     return null;
   }
-  const dataset = await getGalleryDataset();
-  return dataset.works.find((work) => work.relPath === normalized) ?? null;
+  const cache = await loadDatasetCache();
+  return cache.byRelPath.get(normalized) ?? null;
+}
+
+export interface GalleryQueryParams {
+  category?: "all" | WorkCategory;
+  q?: string;
+  sort?: GallerySortKey;
+  seed?: number;
+  page?: number;
+  pageSize?: number;
+}
+
+/** Query paginated gallery works with Traditional->Simplified filtering and deterministic shuffle. */
+export async function queryGalleryWorks(
+  params: GalleryQueryParams = {},
+): Promise<GalleryPageResponse> {
+  const cache = await loadDatasetCache();
+  const category = params.category ?? "all";
+  const sort = params.sort ?? "curated";
+  const pageSize = Math.min(Math.max(params.pageSize ?? 48, 1), 96);
+  const page = Math.max(params.page ?? 1, 1);
+  const needle = tradToSimp((params.q ?? "").trim().toLowerCase());
+
+  let filtered: GalleryWork[];
+  if (!needle && category === "all") {
+    filtered = cache.data.works;
+  } else if (!needle && category !== "all") {
+    filtered = cache.byCategory[category];
+  } else {
+    filtered = [];
+    for (let i = 0; i < cache.data.works.length; i += 1) {
+      const w = cache.data.works[i];
+      if (category !== "all" && w.category !== category) {
+        continue;
+      }
+      if (needle && !cache.searchHaystacks[i].includes(needle)) {
+        continue;
+      }
+      filtered.push(w);
+    }
+  }
+
+  let ordered = filtered;
+  if (sort !== "curated") {
+    ordered = [...filtered];
+    if (sort === "rating") {
+      ordered.sort((a, b) => (b.voteAverage ?? 0) - (a.voteAverage ?? 0));
+    } else if (sort === "newest") {
+      ordered.sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
+    } else if (sort === "subtitles") {
+      ordered.sort((a, b) => b.subtitleCount - a.subtitleCount);
+    } else if (sort === "shuffle") {
+      const seedInput =
+        params.seed !== undefined && Number.isSafeInteger(params.seed)
+          ? Math.max(1, params.seed)
+          : 1;
+      let seed = seedInput * 9301 + 49297;
+      for (let i = ordered.length - 1; i > 0; i -= 1) {
+        seed = (seed * 16807) % 2147483647;
+        const j = seed % (i + 1);
+        const temp = ordered[i];
+        ordered[i] = ordered[j];
+        ordered[j] = temp;
+      }
+    }
+  }
+
+  const total = ordered.length;
+  const start = (page - 1) * pageSize;
+  const items = ordered.slice(start, start + pageSize);
+
+  return {
+    items,
+    total,
+    page,
+    pageSize,
+    hasMore: start + items.length < total,
+    categoryCounts: cache.categoryCounts,
+    totalCatalogWorks: cache.data.works.length,
+    totalArchiveWorks: cache.data.totalArchiveWorks,
+    totalArchiveSubtitles: cache.data.totalArchiveSubtitles,
+  };
+}
+
+/** Return initial Hero spotlight pool and first paginated gallery slice for fast SSR. */
+export async function getGalleryHomeBootstrap(pageSize = 48): Promise<{
+  heroPool: GalleryWork[];
+  initialPage: GalleryPageResponse;
+}> {
+  const cache = await loadDatasetCache();
+  const initialPage = await queryGalleryWorks({ page: 1, pageSize });
+  return {
+    heroPool: cache.heroPool,
+    initialPage,
+  };
 }
 
 /**

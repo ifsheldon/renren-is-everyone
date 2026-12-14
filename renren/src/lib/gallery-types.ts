@@ -58,6 +58,28 @@ export interface GalleryDataset {
   works: GalleryWork[];
 }
 
+export const GALLERY_SORT_KEYS = [
+  "curated",
+  "rating",
+  "newest",
+  "subtitles",
+  "shuffle",
+] as const;
+
+export type GallerySortKey = (typeof GALLERY_SORT_KEYS)[number];
+
+export interface GalleryPageResponse {
+  items: GalleryWork[];
+  total: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+  categoryCounts: Record<WorkCategory, number>;
+  totalCatalogWorks: number;
+  totalArchiveWorks: number;
+  totalArchiveSubtitles: number;
+}
+
 export type SubtitleLanguageCode = "bilingual" | "chs" | "cht" | "en" | "other";
 
 export interface SubtitleLanguageInfo {

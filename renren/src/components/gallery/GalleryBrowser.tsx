@@ -2,8 +2,10 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  type GalleryPageResponse,
+  type GallerySortKey,
   type GalleryWork,
   WORK_CATEGORIES,
   type WorkCategory,
@@ -20,31 +22,16 @@ import {
 import { PosterCard } from "./PosterCard";
 
 type Props = {
-  works: GalleryWork[];
-  totalArchiveWorks: number;
-  totalArchiveSubtitles: number;
+  heroPool: GalleryWork[];
+  initialPage: GalleryPageResponse;
   lang: "en" | "zh";
 };
 
-type SortKey = "curated" | "rating" | "newest" | "subtitles" | "shuffle";
+type SortKey = GallerySortKey;
 
-export function GalleryBrowser({
-  works,
-  totalArchiveWorks,
-  totalArchiveSubtitles,
-  lang,
-}: Props) {
-  const heroPool = useMemo(() => {
-    const featured = works.filter(
-      (w) => w.isHeroFeatured && Boolean(w.backdropPath),
-    );
-    if (featured.length > 0) return featured;
-    const withBackdrop = works.filter((w) => Boolean(w.backdropPath));
-    return withBackdrop.length > 0
-      ? withBackdrop.slice(0, 10)
-      : works.slice(0, 10);
-  }, [works]);
+const PAGE_SIZE = 48;
 
+export function GalleryBrowser({ heroPool, initialPage, lang }: Props) {
   const [heroIndex, setHeroIndex] = useState(0);
   const [selectedCategory, setSelectedCategory] = useState<
     "all" | WorkCategory
@@ -53,69 +40,116 @@ export function GalleryBrowser({
   const [sortBy, setSortBy] = useState<SortKey>("curated");
   const [shuffleSeed, setShuffleSeed] = useState(1);
 
+  const [items, setItems] = useState<GalleryWork[]>(initialPage.items);
+  const [totalMatches, setTotalMatches] = useState(initialPage.total);
+  const [currentPage, setCurrentPage] = useState(initialPage.page);
+  const [hasMore, setHasMore] = useState(initialPage.hasMore);
+  const [isLoading, setIsLoading] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const hasInteractedRef = useRef(false);
+  const prevQueryRef = useRef("");
+
   const heroWork = heroPool[heroIndex % Math.max(heroPool.length, 1)] ?? null;
+  const { categoryCounts, totalCatalogWorks, totalArchiveSubtitles } =
+    initialPage;
 
-  const categoryCounts = useMemo(() => {
-    const counts: Record<WorkCategory, number> = {
-      tv: 0,
-      movies: 0,
-      animation: 0,
-      documentaries: 0,
-      variety: 0,
-      courses: 0,
+  useEffect(() => {
+    const queryChanged = prevQueryRef.current !== query;
+    prevQueryRef.current = query;
+
+    const isDefaultState =
+      selectedCategory === "all" && query === "" && sortBy === "curated";
+
+    if (!hasInteractedRef.current) {
+      if (isDefaultState) {
+        return;
+      }
+      hasInteractedRef.current = true;
+    }
+
+    const controller = new AbortController();
+    const delay = queryChanged && query.trim().length > 0 ? 220 : 0;
+
+    const timer = window.setTimeout(async () => {
+      setIsLoading(true);
+      try {
+        const params = new URLSearchParams({
+          category: selectedCategory,
+          sort: sortBy,
+          page: "1",
+          pageSize: String(PAGE_SIZE),
+        });
+        const trimmed = query.trim();
+        if (trimmed) {
+          params.set("q", trimmed);
+        }
+        if (sortBy === "shuffle") {
+          params.set("seed", String(shuffleSeed));
+        }
+
+        const resp = await fetch(`/api/gallery?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        if (!resp.ok) {
+          return;
+        }
+        const data = (await resp.json()) as GalleryPageResponse;
+        setItems(data.items);
+        setTotalMatches(data.total);
+        setCurrentPage(data.page);
+        setHasMore(data.hasMore);
+      } catch (err) {
+        if ((err as Error).name !== "AbortError") {
+          // Keep current list on transient network error
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoading(false);
+        }
+      }
+    }, delay);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
     };
-    for (const w of works) {
-      counts[w.category] += 1;
-    }
-    return counts;
-  }, [works]);
+  }, [selectedCategory, query, sortBy, shuffleSeed]);
 
-  const filteredWorks = useMemo(() => {
-    const trimmed = query.trim().toLowerCase();
-    const list = works.filter((w) => {
-      if (selectedCategory !== "all" && w.category !== selectedCategory) {
-        return false;
+  const handleLoadMore = async () => {
+    if (isLoadingMore || !hasMore) return;
+    setIsLoadingMore(true);
+    try {
+      const nextPage = currentPage + 1;
+      const params = new URLSearchParams({
+        category: selectedCategory,
+        sort: sortBy,
+        page: String(nextPage),
+        pageSize: String(PAGE_SIZE),
+      });
+      const trimmed = query.trim();
+      if (trimmed) {
+        params.set("q", trimmed);
       }
-      if (!trimmed) {
-        return true;
+      if (sortBy === "shuffle") {
+        params.set("seed", String(shuffleSeed));
       }
-      const haystack = [
-        w.titleZh,
-        w.titleEn,
-        w.originalTitle ?? "",
-        w.slug,
-        ...(w.aliases ?? []),
-        ...(lang === "zh" ? w.genresZh : w.genresEn),
-      ]
-        .join(" ")
-        .toLowerCase();
-      return haystack.includes(trimmed);
-    });
-
-    if (sortBy === "curated") {
-      return list;
+      const resp = await fetch(`/api/gallery?${params.toString()}`);
+      if (!resp.ok) {
+        return;
+      }
+      const data = (await resp.json()) as GalleryPageResponse;
+      setItems((prev) => {
+        const seen = new Set(prev.map((w) => w.id));
+        const next = data.items.filter((w) => !seen.has(w.id));
+        return [...prev, ...next];
+      });
+      setTotalMatches(data.total);
+      setCurrentPage(data.page);
+      setHasMore(data.hasMore);
+    } finally {
+      setIsLoadingMore(false);
     }
-
-    const sorted = [...list];
-    if (sortBy === "rating") {
-      sorted.sort((a, b) => (b.voteAverage ?? 0) - (a.voteAverage ?? 0));
-    } else if (sortBy === "newest") {
-      sorted.sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
-    } else if (sortBy === "subtitles") {
-      sorted.sort((a, b) => b.subtitleCount - a.subtitleCount);
-    } else if (sortBy === "shuffle") {
-      // Deterministic Fisher-Yates seeded by shuffleSeed so React renders cleanly
-      let seed = shuffleSeed * 9301 + 49297;
-      for (let i = sorted.length - 1; i > 0; i -= 1) {
-        seed = (seed * 16807) % 2147483647;
-        const j = seed % (i + 1);
-        const temp = sorted[i];
-        sorted[i] = sorted[j];
-        sorted[j] = temp;
-      }
-    }
-    return sorted;
-  }, [works, selectedCategory, query, sortBy, shuffleSeed, lang]);
+  };
 
   const galleryBase = lang === "zh" ? "/zh/gallery" : "/gallery";
 
@@ -162,9 +196,13 @@ export function GalleryBrowser({
               className="h-1.5 w-1.5 rounded-full bg-[var(--gallery-accent-warm)]"
               aria-hidden="true"
             />
-            {lang === "zh"
-              ? `精选实验墙 ${works.length} 部 · 总馆藏 ${totalArchiveWorks.toLocaleString()} 部 / ${totalArchiveSubtitles.toLocaleString()} 份字幕`
-              : `Curated Preview ${works.length} Works · Archive ${totalArchiveWorks.toLocaleString()} / ${totalArchiveSubtitles.toLocaleString()} subs`}
+            {totalCatalogWorks >= 1000
+              ? lang === "zh"
+                ? `全库馆藏 ${totalCatalogWorks.toLocaleString()} 部作品 · ${totalArchiveSubtitles.toLocaleString()} 份字幕`
+                : `Full Archive ${totalCatalogWorks.toLocaleString()} Works · ${totalArchiveSubtitles.toLocaleString()} Subtitles`
+              : lang === "zh"
+                ? `精选实验墙 ${totalCatalogWorks} 部 · 总馆藏 ${initialPage.totalArchiveWorks.toLocaleString()} 部 / ${totalArchiveSubtitles.toLocaleString()} 份字幕`
+                : `Curated Preview ${totalCatalogWorks} Works · Archive ${initialPage.totalArchiveWorks.toLocaleString()} / ${totalArchiveSubtitles.toLocaleString()} subs`}
           </span>
         </div>
 
@@ -333,7 +371,7 @@ export function GalleryBrowser({
               >
                 {lang === "zh" ? "全部" : "All"}{" "}
                 <span className="ml-1 font-mono text-[11px] tabular-nums text-[var(--gallery-text-muted)]">
-                  {works.length}
+                  {totalCatalogWorks.toLocaleString()}
                 </span>
               </button>
 
@@ -366,7 +404,7 @@ export function GalleryBrowser({
                     />
                     <span>{lang === "zh" ? meta.labelZh : meta.labelEn}</span>
                     <span className="font-mono text-[11px] tabular-nums text-[var(--gallery-text-muted)]">
-                      {categoryCounts[cat]}
+                      {categoryCounts[cat].toLocaleString()}
                     </span>
                   </button>
                 );
@@ -433,40 +471,85 @@ export function GalleryBrowser({
         </section>
 
         {/* Poster Wall Grid */}
-        {filteredWorks.length === 0 ? (
+        {items.length === 0 && !isLoading ? (
           <div className="rounded-2xl border border-[var(--gallery-border)] bg-[var(--gallery-bg-surface)] px-6 py-16 text-center">
             <p className="font-display text-2xl text-[var(--gallery-text-primary)]">
               {lang === "zh"
-                ? "没有找到匹配的作品"
-                : "No matching works in this curated set"}
+                ? "画廊元数据中未找到匹配作品"
+                : "No matching works in gallery catalog"}
             </p>
             <p className="mt-2 text-sm text-[var(--gallery-text-secondary)]">
               {lang === "zh"
-                ? "试试清空筛选条件，或者前往目录页搜索全库 5,800+ 作品。"
-                : "Clear your filters or explore the full 5,800+ archive in Directory view."}
+                ? "试试重置筛选，或通过全库搜索按字幕文件名与台词全文查找。"
+                : "Reset filters or search all 317,940 subtitle files and dialogue quotes."}
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedCategory("all");
-                setQuery("");
-              }}
-              className="mt-5 cursor-pointer rounded-full bg-[var(--gallery-accent-warm)] px-5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90"
-            >
-              {lang === "zh" ? "重置筛选" : "Reset Filters"}
-            </button>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedCategory("all");
+                  setQuery("");
+                }}
+                className="cursor-pointer rounded-full bg-[var(--gallery-accent-warm)] px-5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90"
+              >
+                {lang === "zh" ? "重置筛选" : "Reset Filters"}
+              </button>
+              {query.trim().length > 0 && (
+                <Link
+                  href={`${lang === "zh" ? "/zh/search" : "/search"}?q=${encodeURIComponent(query.trim())}`}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--gallery-border)] bg-[var(--gallery-bg-card)] px-5 py-2 text-xs font-medium text-[var(--gallery-text-primary)] transition-colors hover:border-[var(--gallery-accent-warm)]/45"
+                >
+                  <span>
+                    {lang === "zh"
+                      ? "在台词与全库文件名中搜索"
+                      : "Search subtitles & quotes"}
+                  </span>
+                  <ArrowRightIcon />
+                </Link>
+              )}
+            </div>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 sm:gap-x-5 sm:gap-y-8 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-            {filteredWorks.map((work, idx) => (
-              <PosterCard
-                key={work.id}
-                work={work}
-                lang={lang}
-                priority={idx < 6}
-              />
-            ))}
-          </div>
+          <>
+            <div
+              className={`grid grid-cols-2 gap-x-4 gap-y-7 transition-opacity duration-200 sm:grid-cols-3 sm:gap-x-5 sm:gap-y-8 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 ${
+                isLoading ? "opacity-60" : "opacity-100"
+              }`}
+            >
+              {items.map((work, idx) => (
+                <PosterCard
+                  key={work.id}
+                  work={work}
+                  lang={lang}
+                  priority={idx < 6}
+                />
+              ))}
+            </div>
+
+            <div className="mt-10 flex flex-col items-center gap-3 border-t border-[var(--gallery-border)] pt-7">
+              <p className="font-mono text-xs tabular-nums text-[var(--gallery-text-muted)]">
+                {lang === "zh"
+                  ? `已显示 ${items.length.toLocaleString()} / ${totalMatches.toLocaleString()} 部`
+                  : `Showing ${items.length.toLocaleString()} of ${totalMatches.toLocaleString()} works`}
+              </p>
+              {hasMore && (
+                <button
+                  type="button"
+                  onClick={handleLoadMore}
+                  disabled={isLoadingMore}
+                  className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[var(--gallery-border)] bg-[var(--gallery-bg-card)] px-6 py-2.5 text-xs font-semibold text-[var(--gallery-text-primary)] shadow-xs transition-all hover:border-[var(--gallery-accent-warm)]/50 hover:bg-[var(--gallery-bg-surface)] disabled:cursor-wait disabled:opacity-60"
+                >
+                  {isLoadingMore
+                    ? lang === "zh"
+                      ? "正在加载更多…"
+                      : "Loading more…"
+                    : lang === "zh"
+                      ? `加载更多（剩余 ${(totalMatches - items.length).toLocaleString()} 部）`
+                      : `Load More (${(totalMatches - items.length).toLocaleString()} remaining)`}
+                </button>
+              )}
+            </div>
+          </>
         )}
       </main>
     </div>
