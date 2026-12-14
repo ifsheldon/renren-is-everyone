@@ -157,8 +157,11 @@ export function buildFileUrl(relativePath: string): string {
   return `${route}/${encodePathSegments(relativePath)}`;
 }
 
-/** Open or reuse the read-only SQLite database singleton, refreshing cleanly if replaced on disk. */
-async function getReadOnlyDb(): Promise<Database> {
+/** Open or reuse the read-only SQLite database singleton alongside file mtime metadata. */
+export async function getReadOnlyDbWithMeta(): Promise<{
+  db: Database;
+  mtimeMs: number;
+}> {
   const sqliteMod = await import("bun:sqlite");
   const dbPath = getDbPath();
   let stat: fsSync.Stats;
@@ -184,7 +187,7 @@ async function getReadOnlyDb(): Promise<Database> {
     activeDb.path === dbPath &&
     activeDb.mtimeMs === stat.mtimeMs
   ) {
-    return activeDb.db;
+    return { db: activeDb.db, mtimeMs: activeDb.mtimeMs };
   }
 
   if (activeDb) {
@@ -199,6 +202,12 @@ async function getReadOnlyDb(): Promise<Database> {
   db.exec("PRAGMA temp_store = MEMORY;");
 
   activeDb = { path: dbPath, mtimeMs: stat.mtimeMs, db };
+  return { db, mtimeMs: stat.mtimeMs };
+}
+
+/** Open or reuse the read-only SQLite database singleton, refreshing cleanly if replaced on disk. */
+async function getReadOnlyDb(): Promise<Database> {
+  const { db } = await getReadOnlyDbWithMeta();
   return db;
 }
 
