@@ -34,6 +34,7 @@ export interface MetadataResult {
   fileUrl: string;
   category: string;
   slug: string;
+  gallerySlug: string | null;
   titleEn: string;
   titleZh: string;
   year: number | null;
@@ -61,6 +62,7 @@ export interface QuoteResult {
   workId: number;
   category: string;
   slug: string;
+  gallerySlug: string | null;
   titleEn: string;
   titleZh: string;
   year: number | null;
@@ -88,6 +90,7 @@ interface RawMetaRow extends Record<string, unknown> {
   path: string;
   category: string;
   slug: string;
+  gallery_slug: string | null;
   title_en: string;
   title_zh: string;
   year: number | null;
@@ -105,6 +108,7 @@ interface RawQuoteRow extends Record<string, unknown> {
   work_id: number;
   category: string;
   slug: string;
+  gallery_slug: string | null;
   title_en: string;
   title_zh: string;
   year: number | null;
@@ -216,11 +220,12 @@ export async function searchMetadata(
       bindParams.push(params.script.trim().toLowerCase());
     }
 
-    const select = `SELECT id, path, category, slug, title_en, title_zh, year, season, episode,
+    const select = `SELECT (SELECT route_slug FROM releases WHERE release_id=files.release_id) AS gallery_slug, id, path, category, slug, title_en, title_zh, year, season, episode,
                     lang, COALESCE(zh_script, 'none') AS zh_script, ext, size_bytes, line_count
                     FROM files`;
     const filters = clauses.length > 0 ? ` AND ${clauses.join(" AND ")}` : "";
-    const order = `CASE WHEN category = 'tv' AND (season IS NULL OR episode IS NULL) THEN 1 ELSE 0 END,
+    const order = `(instr(lower(path), '.broadcast-fragment.') > 0 OR instr(lower(path), '.blank-timeline.') > 0 OR instr(lower(path), '.fragment.') > 0),
+                   CASE WHEN category = 'tv' AND (season IS NULL OR episode IS NULL) THEN 1 ELSE 0 END,
                    year DESC, season, episode, line_count DESC, id`;
     const query = tradToSimp(validatedQuery);
     const exact = "(title_zh = ? OR title_en = ? COLLATE NOCASE OR slug = ?)";
@@ -269,6 +274,7 @@ export async function searchMetadata(
       fileUrl: buildFileUrl(String(r.path)),
       category: String(r.category),
       slug: String(r.slug),
+      gallerySlug: r.gallery_slug,
       titleEn: String(r.title_en),
       titleZh: String(r.title_zh),
       year: r.year === null ? null : Number(r.year),
@@ -289,8 +295,8 @@ export async function searchMetadata(
 const RANK_HITS_SQL = `
   , ranked AS (
     SELECT w.*,
-           count(*) OVER (PARTITION BY w.category, w.slug) AS matches,
-           row_number() OVER (PARTITION BY w.category, w.slug ORDER BY w.season IS NULL, w.work_id) AS episode_rank
+           count(*) OVER (PARTITION BY w.category, COALESCE(w.release_id, w.slug)) AS matches,
+           row_number() OVER (PARTITION BY w.category, COALESCE(w.release_id, w.slug) ORDER BY w.season IS NULL, w.work_id) AS episode_rank
     FROM hits h JOIN works w ON w.work_id = h.work_id
   ), selected AS MATERIALIZED (
     SELECT ranked.*, CASE category
@@ -332,7 +338,7 @@ export async function searchQuotes(
         `WITH hits AS MATERIALIZED (
            SELECT rowid AS work_id FROM dialogue_fts WHERE dialogue MATCH ? LIMIT 80
          ) ${RANK_HITS_SQL}
-         SELECT selected.*, snippet(dialogue_fts, 3, '【', '】', '…', 20) AS snippet
+         SELECT selected.*, (SELECT route_slug FROM releases WHERE release_id=selected.release_id) AS gallery_slug, snippet(dialogue_fts, 3, '【', '】', '…', 20) AS snippet
          FROM selected CROSS JOIN dialogue_fts ON dialogue_fts.rowid = selected.work_id
          WHERE dialogue MATCH ?
          ORDER BY tier, matches DESC, selected.work_id`,
@@ -363,6 +369,7 @@ export async function searchQuotes(
         workId: Number(row.work_id),
         category: String(row.category),
         slug: String(row.slug),
+        gallerySlug: row.gallery_slug,
         titleEn: String(row.title_en),
         titleZh: String(row.title_zh),
         year: row.year === null ? null : Number(row.year),

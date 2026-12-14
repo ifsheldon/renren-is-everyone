@@ -54,6 +54,8 @@ async function createTempFixtures(): Promise<{
 
   const db = new Database(dbPath);
   db.exec(`
+    CREATE TABLE releases (release_id TEXT PRIMARY KEY, route_slug TEXT);
+    INSERT INTO releases VALUES ('tv/B/breaking-bad','breaking-bad-2008');
     CREATE TABLE works (
       work_id INTEGER PRIMARY KEY,
       category TEXT NOT NULL,
@@ -63,7 +65,7 @@ async function createTempFixtures(): Promise<{
       year INTEGER,
       season INTEGER,
       episode INTEGER,
-      rep_file_id TEXT
+      rep_file_id TEXT, release_id TEXT
     );
     CREATE TABLE files (
       work_id INTEGER,
@@ -80,7 +82,7 @@ async function createTempFixtures(): Promise<{
       zh_script TEXT NOT NULL,
       ext TEXT NOT NULL,
       size_bytes INTEGER NOT NULL,
-      line_count INTEGER NOT NULL
+      line_count INTEGER NOT NULL,release_id TEXT
     );
     CREATE VIRTUAL TABLE dialogue_fts USING fts5(
       work_id UNINDEXED,
@@ -104,6 +106,9 @@ async function createTempFixtures(): Promise<{
   db.run(
     `INSERT INTO dialogue_fts (work_id, title_en, title_zh, dialogue)
      VALUES (1, 'Breaking Bad', '绝命毒师', '我就是危险本身。I am the one who knocks!')`,
+  );
+  db.exec(
+    "UPDATE works SET release_id='tv/B/breaking-bad'; UPDATE files SET release_id='tv/B/breaking-bad' WHERE id='f1';",
   );
   db.close();
 
@@ -205,12 +210,17 @@ describe("search library, /api/search, and stateless /api/mcp", () => {
       // Direct library checks
       const metaHits = await searchMetadata({ q: "絕命毒師", script: "chs" });
       expect(metaHits.length).toBe(1);
+      expect(metaHits[0].gallerySlug).toBe("breaking-bad-2008");
+      expect(
+        (await searchMetadata({ q: "Test Film" }))[0].gallerySlug,
+      ).toBeNull();
       expect(metaHits[0].fileUrl).toBe(
         buildFileUrl("tv/B/breaking-bad/season-04/breaking-bad.S04E06.ass"),
       );
 
       const quoteHits = await searchQuotes("危險本身");
       expect(quoteHits.length).toBe(1);
+      expect(quoteHits[0].gallerySlug).toBe("breaking-bad-2008");
       expect(quoteHits[0].files[0].id).toBe("f1");
 
       // Paginated read caps at 200 lines and blocks .sup binary reads
@@ -491,7 +501,7 @@ test("quote hits stay diverse and use the matched special's variants when episod
     for (let id = 2; id <= 5; id++) {
       const slug = id === 5 ? "second-show" : "first-show";
       db.run(
-        "INSERT INTO works VALUES (?, 'tv', ?, ?, '', 2011, ?, NULL, ?)",
+        "INSERT INTO works VALUES (?, 'tv', ?, ?, '', 2011, ?, NULL, ?, NULL)",
         id,
         slug,
         slug,
@@ -499,7 +509,7 @@ test("quote hits stay diverse and use the matched special's variants when episod
         `s${id}`,
       );
       db.run(
-        "INSERT INTO files VALUES (?, ?, ?, 'tv', ?, ?, '', 2011, ?, NULL, 'en', 'none', '.srt', 100, ?)",
+        "INSERT INTO files VALUES (?, ?, ?, 'tv', ?, ?, '', 2011, ?, NULL, 'en', 'none', '.srt', 100, ?,NULL)",
         id,
         `s${id}`,
         `tv/${slug}/special-${id}.srt`,
@@ -514,10 +524,16 @@ test("quote hits stay diverse and use the matched special's variants when episod
         slug,
       );
     }
+    db.run(
+      "INSERT INTO files SELECT work_id, 'broken', 'tv/broken.broadcast-fragment.srt',category,slug,title_en,title_zh,year,season,episode,lang,zh_script,ext,size_bytes,100000,release_id FROM files WHERE id='s3'",
+    );
     db.close();
+    expect(
+      (await searchMetadata({ q: "first-show", season: 0, limit: 1 }))[0].id,
+    ).toBe("s4");
     const matches = await searchQuotes("familiar phrase", 10);
     expect(matches.map((m) => m.files.map((f) => f.id))).toEqual([
-      ["s3"],
+      ["s3", "broken"],
       ["s4"],
       ["s5"],
     ]);

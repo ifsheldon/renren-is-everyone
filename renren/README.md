@@ -62,6 +62,10 @@ The optional positive `limit` applies to each result set up to its cap.
 | `all` (default) | 2                    | Metadata plus dialogue results for queries of at least 3 characters                               |
 
 Search uses one representative text per release or episode and keeps at most two matches per series.
+Each metadata and dialogue result includes a nullable `gallerySlug` for `/gallery/{category}/{gallerySlug}`.
+The search `slug` identifies the title and can be shared by remakes.
+Use the file links alone for results without a gallery release.
+Category and language filters apply to the title and file list only.
 The first file on a quote hit is the indexed subtitle.
 Use the returned `fileUrl` directly for the reader or binary download.
 Directory and gallery links send binary tracks directly to downloads.
