@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import manifest from "../../dataset-lock.json" with { type: "json" };
 import {
   CATALOG_FILENAME,
   cachedFileStat,
@@ -75,6 +76,12 @@ export class SnapshotRef extends DatasetRef {
     if (typeof commit !== "string" || !COMMIT.test(commit))
       throw new Error("Invalid dataset commit");
     this.commit = commit;
+  }
+
+  trustedFiles() {
+    return this.repo === manifest.repo && this.commit === manifest.revision
+      ? manifest.files
+      : undefined;
   }
 
   directory(root: string) {
@@ -219,7 +226,13 @@ export async function getSnapshotStatus(ctx: DownloadContext) {
     ctx.source.kind === "unresolved"
       ? { cacheDir: ctx.cacheDir, exists: false, files: [], totalBytes: 0 }
       : await getCacheStatus(ctx.cacheDir);
-  return { ...status, source: { ...ctx.source } };
+  const verification =
+    ctx.source.kind === "managed"
+      ? ctx.source.trustedFiles()
+        ? "trusted-lock"
+        : "publisher-only"
+      : ctx.source.kind;
+  return { ...status, source: { ...ctx.source }, verification };
 }
 
 export async function cleanSnapshot(

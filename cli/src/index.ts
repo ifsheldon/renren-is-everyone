@@ -294,6 +294,7 @@ program
           process.stdout.write(`${JSON.stringify(status, null, 2)}\n`);
         } else {
           process.stdout.write(`Source: ${JSON.stringify(status.source)}\n`);
+          process.stdout.write(`Verification: ${status.verification}\n`);
           process.stdout.write(`Cache dir: ${status.cacheDir}\n`);
           if (status.files.length === 0) {
             process.stdout.write("  (empty)\n");

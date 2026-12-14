@@ -168,7 +168,8 @@ describe("SQLite FTS5 quote search", () => {
         year INTEGER,
         season INTEGER,
         episode INTEGER,
-        rep_file_id TEXT
+        rep_file_id TEXT,
+        release_id TEXT
       );
       CREATE TABLE files (
       work_id INTEGER,

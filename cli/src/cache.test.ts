@@ -1,9 +1,11 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { zstdCompressSync } from "node:zlib";
+import manifest from "../../dataset-lock.json" with { type: "json" };
 import {
   CATALOG_FILENAME,
   cleanCache,
@@ -13,7 +15,12 @@ import {
 } from "./cache.js";
 import { ensureCatalogParquet, ensureFtsSqlite } from "./download.js";
 
-import { DatasetRef, type DownloadContext, SnapshotRef } from "./snapshot.js";
+import {
+  DatasetRef,
+  type DownloadContext,
+  getSnapshotStatus,
+  SnapshotRef,
+} from "./snapshot.js";
 
 async function withCache(run: (ctx: DownloadContext) => Promise<void>) {
   const cacheDir = await fs.mkdtemp(path.join(process.cwd(), ".cache-test-"));
@@ -34,12 +41,27 @@ async function withCache(run: (ctx: DownloadContext) => Promise<void>) {
 
 const cleanAll = { catalogOnly: false, ftsOnly: false, yes: true };
 
-async function sqliteFixture(cacheDir: string) {
+async function sqliteFixture(cacheDir: string, valid = true) {
   const file = path.join(cacheDir, "fixture.sqlite");
   const db = new Database(file);
   try {
     db.exec("PRAGMA synchronous = OFF");
-    db.exec("CREATE TABLE sample AS SELECT randomblob(524288) AS data");
+    db.exec(
+      valid
+        ? `
+      CREATE TABLE works(work_id INTEGER PRIMARY KEY,category TEXT,slug TEXT,title_en TEXT,title_zh TEXT,
+        year INTEGER,season INTEGER,episode INTEGER,rep_file_id TEXT,release_id TEXT);
+      CREATE TABLE files(work_id INTEGER,id TEXT PRIMARY KEY,path TEXT,lang TEXT,zh_script TEXT,
+        ext TEXT,size_bytes INTEGER,line_count INTEGER,release_id TEXT);
+      CREATE VIRTUAL TABLE dialogue_fts USING fts5(
+        work_id UNINDEXED,title_en,title_zh,dialogue,tokenize='trigram'
+      );
+      INSERT INTO works VALUES (1,'tv','fixture','Fixture','',2020,1,1,'a','r');
+      INSERT INTO files VALUES (1,'a','fixture.srt','en','none','.srt',10,1,'r');
+      INSERT INTO dialogue_fts VALUES (1,'Fixture','','a searchable fixture');
+    `
+        : "CREATE TABLE sample AS SELECT randomblob(524288) AS data",
+    );
   } finally {
     db.close();
   }
@@ -167,5 +189,126 @@ test("truncated index payloads cannot replace previous caches", async () => {
     globalThis.fetch = async () => new Response("PAR1 missing footer");
     await expect(ensureCatalogParquet(refresh)).rejects.toThrow();
     expect(await fs.readFile(catalog, "utf8")).toBe("original");
+  });
+});
+
+const fixtures = path.join(import.meta.dirname, "fixtures");
+const parquet = new Uint8Array(
+  await fs.readFile(path.join(fixtures, CATALOG_FILENAME)),
+);
+
+test("SQLite requires a searchable FTS schema, including release identity", async () => {
+  await withCache(async (ctx) => {
+    const raw = await sqliteFixture(ctx.cacheDir, false);
+    globalThis.fetch = async () =>
+      new Response(new Uint8Array(zstdCompressSync(raw)));
+    await expect(ensureFtsSqlite({ ...ctx, offline: false })).rejects.toThrow(
+      /unsupported SQLite/i,
+    );
+    expect(await fs.readdir(ctx.cacheDir)).toEqual(["fixture.sqlite"]);
+  });
+  await withCache(async (ctx) => {
+    await sqliteFixture(ctx.cacheDir);
+    const file = path.join(ctx.cacheDir, "fixture.sqlite");
+    const db = new Database(file);
+    db.exec("PRAGMA synchronous=OFF; ALTER TABLE works DROP COLUMN release_id");
+    db.close();
+    const compressed = zstdCompressSync(await fs.readFile(file));
+    globalThis.fetch = async () => new Response(new Uint8Array(compressed));
+    await expect(ensureFtsSqlite({ ...ctx, offline: false })).rejects.toThrow(
+      /unsupported SQLite/i,
+    );
+    expect(await fs.readdir(ctx.cacheDir)).toEqual(["fixture.sqlite"]);
+  });
+});
+
+test("catalog needs correctly typed metadata columns, not just a Parquet footer", async () => {
+  await withCache(async (ctx) => {
+    const shard = new Uint8Array(
+      await fs.readFile(path.join(fixtures, "data/tv-D.parquet")),
+    );
+    globalThis.fetch = async () => new Response(shard);
+    await expect(
+      ensureCatalogParquet({ ...ctx, offline: false }),
+    ).rejects.toThrow(/catalog schema/i);
+    expect(await fs.readdir(ctx.cacheDir)).toEqual([]);
+  });
+});
+
+test("a bundled lock applies only to its exact repo and commit, including the compressed SQLite length", async () => {
+  await withCache(async (ctx) => {
+    const source = new SnapshotRef(
+      new DatasetRef(manifest.repo),
+      manifest.revision,
+    );
+    const locked = { ...ctx, source, offline: false };
+    globalThis.fetch = async () => new Response(parquet);
+    expect((await getSnapshotStatus(locked)).verification).toBe("trusted-lock");
+    await expect(ensureCatalogParquet(locked)).rejects.toThrow(/size/i);
+    const sameSize = new Uint8Array(
+      manifest.files[CATALOG_FILENAME].size_bytes,
+    );
+    globalThis.fetch = async () => new Response(sameSize);
+    await expect(ensureCatalogParquet(locked)).rejects.toThrow(/SHA-256/i);
+    const raw = await sqliteFixture(ctx.cacheDir);
+    globalThis.fetch = async () =>
+      new Response(new Uint8Array(zstdCompressSync(raw)));
+    await expect(ensureFtsSqlite(locked)).rejects.toThrow(/size/i);
+    expect(await fs.readdir(ctx.cacheDir)).toEqual(["fixture.sqlite"]);
+    const other = {
+      ...locked,
+      source: new SnapshotRef(
+        new DatasetRef("other/fixture"),
+        manifest.revision,
+      ),
+    };
+    expect((await getSnapshotStatus(other)).verification).toBe(
+      "publisher-only",
+    );
+    await ensureFtsSqlite(other);
+  });
+});
+
+test("wrong publisher digests reject otherwise valid bytes and hashes apply before zstd expansion", async () => {
+  await withCache(async (ctx) => {
+    const compressed = zstdCompressSync(await sqliteFixture(ctx.cacheDir));
+    const online = { ...ctx, offline: false };
+    globalThis.fetch = async () =>
+      new Response(new Uint8Array(compressed), {
+        headers: { "x-linked-etag": `"${"0".repeat(64)}"` },
+      });
+    await expect(ensureFtsSqlite(online)).rejects.toThrow(/SHA-256/i);
+    expect(await fs.readdir(ctx.cacheDir)).toEqual(["fixture.sqlite"]);
+    const digest = createHash("sha256").update(compressed).digest("hex");
+    globalThis.fetch = async () =>
+      new Response(new Uint8Array(compressed), {
+        headers: { "x-linked-etag": digest },
+      });
+    await ensureFtsSqlite(online);
+    globalThis.fetch = async () =>
+      new Response(parquet, {
+        headers: { "content-length": String(parquet.length + 1) },
+      });
+    await expect(ensureCatalogParquet(online)).rejects.toThrow(/size/i);
+  });
+});
+
+test("stream limits work without content-length, including the independently expanded byte budget", async () => {
+  await withCache(async (ctx) => {
+    const raw = await sqliteFixture(ctx.cacheDir);
+    const compressed = zstdCompressSync(raw);
+    const online = { ...ctx, offline: false };
+    globalThis.fetch = async () => new Response(parquet);
+    await expect(
+      ensureCatalogParquet(online, { catalog: parquet.length - 1 }),
+    ).rejects.toThrow(/limit/i);
+    globalThis.fetch = async () => new Response(new Uint8Array(compressed));
+    await expect(
+      ensureFtsSqlite(online, { compressed: compressed.length - 1 }),
+    ).rejects.toThrow(/limit/i);
+    await expect(
+      ensureFtsSqlite(online, { expanded: raw.length - 1 }),
+    ).rejects.toThrow(/limit/i);
+    expect(await fs.readdir(ctx.cacheDir)).toEqual(["fixture.sqlite"]);
   });
 });

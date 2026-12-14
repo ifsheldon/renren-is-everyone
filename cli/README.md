@@ -77,6 +77,16 @@ Allow space for the expanded database and any existing copy during refresh.
 A remote `fetch` reads the Parquet footer and the selected row group with HTTP Range requests.
 The size depends on the shard and binary groups can be much larger than text groups.
 
+`pull --status` reports the selected source and its download verification policy.
+`trusted-lock` checks the exact repository and commit against the SHA-256 and size in the bundled release lock.
+`publisher-only` checks available publisher lengths and SHA-256 headers without a locally trusted digest.
+`local` means a flat offline directory, and `unresolved` means no cached reference exists.
+The CLI checks the catalog schema and reads the SQLite schema and FTS index before accepting a download or using a cached index.
+Quote search requires the release-aware index with `works.release_id`.
+The v1.0.0 dialogue index predates this schema.
+Downloads are limited to 64 MiB for the catalog, 4 GiB for compressed SQLite and 8 GiB after decompression.
+The lock covers the compressed SQLite stream.
+
 Interactive downloads and cache deletion require confirmation.
 Use `--allow-download` to authorize downloads in a non-interactive process.
 `--yes` also authorizes deletion with `clean`.

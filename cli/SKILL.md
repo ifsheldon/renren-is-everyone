@@ -32,6 +32,8 @@ Managed caches isolate each repository and commit.
 Use `--revision` with the resolved commit shown in status when multiple commands must read identical data.
 For a flat local dataset use `--offline` with `--cache-dir` or `RENREN_SUB_SEARCH_CACHE` and omit `--repo` and `--revision`.
 Keep this directory separate from the managed cache.
+Check `verification` in status to distinguish a locally trusted release lock from publisher-only checks.
+Quote search requires an index with release IDs.
 
 ## Configured service (Hosted MCP & HTTP API)
 

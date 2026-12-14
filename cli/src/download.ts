@@ -1,10 +1,15 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createZstdDecompress } from "node:zlib";
-import { asyncBufferFromFile, parquetMetadataAsync } from "hyparquet";
+import {
+  asyncBufferFromFile,
+  parquetMetadataAsync,
+  parquetSchema,
+  type SchemaElement,
+} from "hyparquet";
 import {
   CATALOG_FILENAME,
   cachedFileStat,
@@ -14,88 +19,199 @@ import {
   FTS_ZST_FILENAME,
 } from "./cache.js";
 import { type DownloadContext, REF_MAX_AGE_MS } from "./snapshot.js";
-import { openReadOnlySqlite } from "./sqlite.js";
+import { verifySqliteIndex } from "./sqlite.js";
 
-/** Query remote `Content-Length` via HEAD without downloading payload. */
-export async function headContentLength(url: URL): Promise<number | null> {
+const LIMITS = {
+  catalog: 64 * 1024 ** 2,
+  compressed: 4 * 1024 ** 3,
+  expanded: 8 * 1024 ** 3,
+};
+type Limits = typeof LIMITS;
+type IndexFile = typeof CATALOG_FILENAME | typeof FTS_FILENAME;
+
+interface Integrity {
+  size_bytes?: number;
+  sha256?: string;
+}
+
+function responseIntegrity(response: Response): Integrity {
+  const linkedSize = response.headers.get("x-linked-size");
+  const length =
+    linkedSize ?? (response.ok ? response.headers.get("content-length") : null);
+  const etag = response.headers
+    .get("x-linked-etag")
+    ?.match(/^"?([a-fA-F0-9]{64})"?$/);
+  return {
+    size_bytes: length && /^\d+$/.test(length) ? Number(length) : undefined,
+    sha256: etag?.[1].toLowerCase(),
+  };
+}
+
+/** Inspect the original LFS response before the redirect drops its digest headers. */
+async function inspectRemote(url: URL): Promise<Integrity> {
   try {
-    const resp = await fetch(url, { method: "HEAD", redirect: "follow" });
-    if (!resp.ok) {
-      return null;
-    }
-    const raw = resp.headers.get("content-length");
-    if (!raw) {
-      return null;
-    }
-    const parsed = Number.parseInt(raw, 10);
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+    const resp = await fetch(url, { method: "HEAD", redirect: "manual" });
+    return responseIntegrity(resp);
   } catch {
-    return null;
+    return {};
   }
 }
 
-type IndexFile = typeof CATALOG_FILENAME | typeof FTS_FILENAME;
+export async function headContentLength(url: URL): Promise<number | null> {
+  return (await inspectRemote(url)).size_bytes ?? null;
+}
 
-/** Treat only absent indexes as cache misses. Never read an index through a symlink. */
+/** The transport digest covers the compressed stream, while expanded bytes get a separate limit. */
+function byteGuard(limit: number, expected?: Integrity) {
+  const hash = expected ? createHash("sha256") : undefined;
+  let size = 0;
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      size += chunk.length;
+      if (size > limit) return done(new Error("Download exceeds byte limit"));
+      if (expected?.size_bytes !== undefined && size > expected.size_bytes) {
+        return done(new Error("Download size exceeds expected size"));
+      }
+      hash?.update(chunk);
+      done(null, chunk);
+    },
+    flush(done) {
+      if (expected?.size_bytes !== undefined && size !== expected.size_bytes) {
+        return done(new Error("Download size does not match expected size"));
+      }
+      if (expected?.sha256 && hash?.digest("hex") !== expected.sha256) {
+        return done(new Error("Download SHA-256 mismatch"));
+      }
+      done();
+    },
+  });
+}
+
+function stringField(field?: SchemaElement) {
+  return (
+    field?.type === "BYTE_ARRAY" &&
+    field.repetition_type !== "REPEATED" &&
+    (field.logical_type?.type === "STRING" || field.converted_type === "UTF8")
+  );
+}
+
+async function verifyCatalog(filePath: string) {
+  const metadata = await parquetMetadataAsync(
+    await asyncBufferFromFile(filePath),
+  );
+  const columns = parquetSchema(metadata).children;
+  const byName = new Map(columns.map((c) => [c.element.name, c]));
+  if (byName.size !== columns.length || metadata.num_rows <= 0n)
+    throw new Error("Invalid catalog schema or empty catalog");
+  for (const name of [
+    "id",
+    "sha256",
+    "path",
+    "category",
+    "collection",
+    "slug",
+    "title_en",
+    "title_zh",
+    "lang",
+    "zh_script",
+    "ext",
+    "shard",
+  ]) {
+    if (!stringField(byName.get(name)?.element))
+      throw new Error(`Invalid catalog schema: expected string ${name}`);
+  }
+  for (const name of [
+    "tmdb_id",
+    "year",
+    "season",
+    "episode",
+    "size_bytes",
+    "line_count",
+    "row_group",
+    "row_in_shard",
+  ]) {
+    const field = byName.get(name)?.element;
+    if (
+      !field ||
+      field.repetition_type === "REPEATED" ||
+      (field.type !== "INT32" && field.type !== "INT64") ||
+      (field.logical_type && field.logical_type.type !== "INTEGER")
+    ) {
+      throw new Error(`Invalid catalog schema: expected integer ${name}`);
+    }
+  }
+  const aliases = byName.get("aliases");
+  const list = aliases?.children[0];
+  if (
+    aliases?.element.logical_type?.type !== "LIST" ||
+    aliases.children.length !== 1 ||
+    list?.element.repetition_type !== "REPEATED" ||
+    list.children.length !== 1 ||
+    !stringField(list.children[0].element)
+  ) {
+    throw new Error(
+      "Invalid catalog schema: expected list of strings for aliases",
+    );
+  }
+}
+
+async function verifyIndex(filePath: string, filename: IndexFile) {
+  const stat = await cachedFileStat(filePath);
+  if (!stat?.size) throw new Error(`Empty index: ${filename}`);
+  if (filename === FTS_FILENAME) await verifySqliteIndex(filePath, stat.size);
+  else await verifyCatalog(filePath);
+}
+
 async function cachedIndex(cacheDir: string, filename: IndexFile) {
   try {
     await checkCacheDirectory(cacheDir);
-    const stat = await cachedFileStat(path.join(cacheDir, filename));
-    return stat && stat.size > 0 ? stat : null;
+    return await cachedFileStat(path.join(cacheDir, filename));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw err;
   }
 }
 
-/** A truncated zstd stream can finish without a decoder error. Check the expanded page count. */
-async function verifySqliteSize(filePath: string) {
-  const stat = await cachedFileStat(filePath);
-  if (!stat?.size) throw new Error("Downloaded an empty SQLite index");
-  const db = await openReadOnlySqlite(filePath);
-  try {
-    const [header] = db
-      .prepare<{ bytes: number }>(
-        "SELECT page_count * page_size AS bytes FROM pragma_page_count(), pragma_page_size()",
-      )
-      .all();
-    if (header?.bytes !== stat.size) {
-      throw new Error("Incomplete SQLite index download");
-    }
-  } finally {
-    db.close();
-  }
-}
-
-/** Stream through a private temporary file, publishing only a completed index. */
+/** Only a complete, schema-checked private file can replace a cached index. */
 async function downloadIndex(
   url: URL,
   cacheDir: string,
   filename: IndexFile,
-): Promise<void> {
+  expected: Integrity,
+  limits: Limits,
+) {
   await fs.mkdir(cacheDir, { recursive: true, mode: 0o700 });
   await checkCacheDirectory(cacheDir);
   const destPath = path.join(cacheDir, filename);
   const partPath = `${destPath}.${randomBytes(16).toString("hex")}.part`;
   const part = await fs.open(partPath, "wx", 0o600);
   try {
-    const resp = await fetch(url, { redirect: "follow" });
-    if (resp.status !== 200 || !resp.body) {
+    const response = await fetch(url, { redirect: "follow" });
+    if (response.status !== 200 || !response.body)
       throw new Error(
-        `Failed to download ${url}: HTTP ${resp.status} ${resp.statusText}`,
+        `Failed to download ${filename}: HTTP ${response.status}`,
       );
-    }
-
-    const stream = Readable.fromWeb(resp.body);
+    const publisher = responseIntegrity(response);
+    const limit =
+      filename === FTS_FILENAME ? limits.compressed : limits.catalog;
+    const transport = byteGuard(limit, {
+      size_bytes: expected.size_bytes ?? publisher.size_bytes,
+      sha256: expected.sha256 ?? publisher.sha256,
+    });
+    const input = Readable.fromWeb(response.body);
     const output = part.createWriteStream();
     if (filename === FTS_FILENAME) {
-      // The expanded index exceeds 5 GiB. Keep both compressed and raw data streaming.
-      await pipeline(stream, createZstdDecompress(), output);
-      await verifySqliteSize(partPath);
+      await pipeline(
+        input,
+        transport,
+        createZstdDecompress(),
+        byteGuard(limits.expanded),
+        output,
+      );
     } else {
-      await pipeline(stream, output);
-      await parquetMetadataAsync(await asyncBufferFromFile(partPath));
+      await pipeline(input, transport, output);
     }
+    await verifyIndex(partPath, filename);
     await fs.rename(partPath, destPath);
   } catch (err) {
     await part.close();
@@ -104,73 +220,63 @@ async function downloadIndex(
   }
 }
 
-/** Ensure `catalog.parquet` exists locally, prompting/gating before network access. */
-export async function ensureCatalogParquet(
+async function ensureIndex(
   ctx: DownloadContext,
-): Promise<string> {
-  const catalogPath = path.join(ctx.cacheDir, CATALOG_FILENAME);
-  const cached = await cachedIndex(ctx.cacheDir, CATALOG_FILENAME);
-  if (
+  filename: IndexFile,
+  overrides: Partial<Limits>,
+) {
+  const filePath = path.join(ctx.cacheDir, filename);
+  const cached = await cachedIndex(ctx.cacheDir, filename);
+  const expired =
+    filename === CATALOG_FILENAME &&
     cached &&
-    (ctx.offline ||
-      (!ctx.refresh && Date.now() - cached.mtimeMs <= REF_MAX_AGE_MS))
-  ) {
-    return catalogPath;
+    Date.now() - cached.mtimeMs > REF_MAX_AGE_MS;
+  if (cached && (ctx.offline || (!ctx.refresh && !expired))) {
+    await verifyIndex(filePath, filename);
+    return filePath;
   }
-
   if (ctx.offline || ctx.source.kind !== "managed") {
     throw new Error(
-      `Offline mode enabled and ${CATALOG_FILENAME} is not cached in ${ctx.cacheDir}. Run 'renren-sub-search pull --catalog -y' when online.`,
+      `Offline mode enabled and ${filename} is not cached in ${ctx.cacheDir}.`,
     );
   }
-
-  const url = ctx.source.url(CATALOG_FILENAME);
-  const sizeBytes = (await headContentLength(url)) ?? 21 * 1024 * 1024;
-  const label = cached
-    ? `refresh ${CATALOG_FILENAME}`
-    : `download ${CATALOG_FILENAME}`;
+  const remote =
+    filename === FTS_FILENAME ? FTS_ZST_FILENAME : CATALOG_FILENAME;
+  const url = ctx.source.url(remote);
+  const expected =
+    ctx.source.trustedFiles()?.[remote] ?? (await inspectRemote(url));
+  const limits = { ...LIMITS, ...overrides };
+  if (
+    (expected.size_bytes ?? 0) >
+    (filename === FTS_FILENAME ? limits.compressed : limits.catalog)
+  ) {
+    throw new Error(`${remote} exceeds download byte limit`);
+  }
   const ok = await confirmAction({
-    actionLabel: label,
+    actionLabel:
+      filename === FTS_FILENAME
+        ? `download and decompress ${remote}`
+        : `${cached ? "refresh" : "download"} ${remote}`,
     target: url.href,
-    sizeBytes,
+    sizeBytes:
+      expected.size_bytes ??
+      (filename === FTS_FILENAME ? 3_330_000_000 : 21 * 1024 * 1024),
     yes: ctx.yes,
   });
-
-  if (!ok) {
-    throw new Error(`Download cancelled for ${CATALOG_FILENAME}.`);
-  }
-
-  await downloadIndex(url, ctx.cacheDir, CATALOG_FILENAME);
-  return catalogPath;
+  if (!ok) throw new Error(`Download cancelled for ${remote}.`);
+  await downloadIndex(url, ctx.cacheDir, filename, expected, limits);
+  return filePath;
 }
 
-/** Ensure `dialogue_fts.sqlite` exists locally, downloading & decompressing `.zst` only after confirmation. */
-export async function ensureFtsSqlite(ctx: DownloadContext): Promise<string> {
-  const sqlitePath = path.join(ctx.cacheDir, FTS_FILENAME);
-  const cached = await cachedIndex(ctx.cacheDir, FTS_FILENAME);
-  if (cached && (!ctx.refresh || ctx.offline)) {
-    return sqlitePath;
-  }
-
-  if (ctx.offline || ctx.source.kind !== "managed") {
-    throw new Error(
-      `Offline mode enabled and ${FTS_FILENAME} is not cached in ${ctx.cacheDir}. Run 'renren-sub-search pull --fts -y' when online.`,
-    );
-  }
-
-  const url = ctx.source.url(FTS_ZST_FILENAME);
-  const sizeBytes = (await headContentLength(url)) ?? 3_330_000_000;
-  const ok = await confirmAction({
-    actionLabel: `download and decompress ${FTS_ZST_FILENAME}`,
-    target: url.href,
-    sizeBytes,
-    yes: ctx.yes,
-  });
-
-  if (!ok) {
-    throw new Error(`Download cancelled for ${FTS_ZST_FILENAME}.`);
-  }
-
-  await downloadIndex(url, ctx.cacheDir, FTS_FILENAME);
-  return sqlitePath;
+export function ensureCatalogParquet(
+  ctx: DownloadContext,
+  limits: Partial<Limits> = {},
+) {
+  return ensureIndex(ctx, CATALOG_FILENAME, limits);
+}
+export function ensureFtsSqlite(
+  ctx: DownloadContext,
+  limits: Partial<Limits> = {},
+) {
+  return ensureIndex(ctx, FTS_FILENAME, limits);
 }
